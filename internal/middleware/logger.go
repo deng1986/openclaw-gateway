@@ -1,7 +1,8 @@
 package middleware
 
 import (
-	"log/slog"
+	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 )
@@ -9,7 +10,7 @@ import (
 // responseWriter wraps http.ResponseWriter to capture status code and bytes written.
 type responseWriter struct {
 	http.ResponseWriter
-	status      int
+	status       int
 	bytesWritten int64
 }
 
@@ -27,9 +28,21 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// logEntry is the structured JSON log line for a single request.
+type logEntry struct {
+	RequestID  string `json:"request_id,omitempty"`
+	Method     string `json:"method"`
+	Path       string `json:"path"`
+	Status     int    `json:"status"`
+	DurationMs int64  `json:"duration_ms"`
+	Bytes      int64  `json:"bytes"`
+	RemoteAddr string `json:"remote_addr,omitempty"`
+	UserAgent  string `json:"user_agent,omitempty"`
+	Level      string `json:"level"`
+}
+
 // StructuredLogger is a middleware that logs each request as structured JSON.
-// It captures: request_id, method, path, status, duration, bytes_written.
-// Depends on chi's RequestID middleware being applied first.
+// Uses standard log package for Go 1.16 compatibility.
 func StructuredLogger(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -37,10 +50,8 @@ func StructuredLogger(next http.Handler) http.Handler {
 
 		next.ServeHTTP(wrapped, r)
 
-		duration := time.Since(start)
 		requestID := r.Header.Get("X-Request-ID")
 		if requestID == "" {
-			// Check context for chi-style request_id
 			if id := r.Context().Value("request_id"); id != nil {
 				if s, ok := id.(string); ok {
 					requestID = s
@@ -48,22 +59,26 @@ func StructuredLogger(next http.Handler) http.Handler {
 			}
 		}
 
-		level := slog.LevelInfo
+		level := "info"
 		if wrapped.status >= 500 {
-			level = slog.LevelError
+			level = "error"
 		} else if wrapped.status >= 400 {
-			level = slog.LevelWarn
+			level = "warn"
 		}
 
-		slog.Log(r.Context(), level, "request",
-			"request_id", requestID,
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", wrapped.status,
-			"duration_ms", duration.Milliseconds(),
-			"bytes", wrapped.bytesWritten,
-			"remote_addr", r.RemoteAddr,
-			"user_agent", r.UserAgent(),
-		)
+		entry := logEntry{
+			RequestID:  requestID,
+			Method:     r.Method,
+			Path:       r.URL.Path,
+			Status:     wrapped.status,
+			DurationMs: time.Since(start).Milliseconds(),
+			Bytes:      wrapped.bytesWritten,
+			RemoteAddr: r.RemoteAddr,
+			UserAgent:  r.UserAgent(),
+			Level:      level,
+		}
+
+		b, _ := json.Marshal(entry)
+		log.Println(string(b))
 	})
 }

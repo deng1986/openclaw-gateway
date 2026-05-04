@@ -14,7 +14,7 @@ package degradation
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"log"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -97,13 +97,8 @@ func (m *Manager) UpdateHealth(pgOK, redisOK, openclawOK bool) Level {
 	m.level.Store(int32(newLevel))
 
 	if oldLevel != newLevel {
-		slog.Info("degradation transition",
-			"from", oldLevel.String(),
-			"to", newLevel.String(),
-			"pg_healthy", pgOK,
-			"redis_healthy", redisOK,
-			"openclaw_healthy", openclawOK,
-		)
+		log.Printf("degradation transition: %s → %s (pg=%v redis=%v openclaw=%v)",
+			oldLevel.String(), newLevel.String(), pgOK, redisOK, openclawOK)
 	}
 	return newLevel
 }

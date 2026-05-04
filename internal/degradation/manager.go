@@ -108,12 +108,12 @@ func (m *Manager) UpdateHealth(pgOK, redisOK, openclawOK bool) Level {
 	return newLevel
 }
 
-// calculateLevel determines the degradation level from component health.
+// calculateLevel determines the degradation level from storage health only.
 // Priority: PG failure > Redis failure > all healthy.
+// OpenClaw instance health does NOT affect Gateway degradation level —
+// it only affects message forwarding error handling. L3 (GatewayDown) is
+// triggered externally when the Feishu adapter can't reach Gateway's /readyz.
 func (m *Manager) calculateLevel() Level {
-	if !m.openclawHealthy.Load() {
-		return LevelGatewayDown
-	}
 	if !m.pgHealthy.Load() {
 		return LevelPGDown
 	}

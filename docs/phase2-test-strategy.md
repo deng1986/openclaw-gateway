@@ -26,25 +26,29 @@ Phase 1 验证了 L2/L3 降级点。Phase 2 需要完整的状态转移矩阵。
 
 ### 状态机定义
 
+与 @Zhao 的降级设计对齐 —— L0 最好，级别越高越差：
+
 ```
-L0(默认): Gateway 不可达 → 飞书直连 OpenClaw
-L1(全功能): Gateway + PG + Redis + OpenClaw 全健康
-L2(部分降级): PG 不可达 → 不注入历史，仅透传
-L3(缓存降级): Redis 不可达 → 直接查 PG
+L0(全功能): Gateway + PG + Redis + OpenClaw 全健康
+L1(Redis 降级): Redis 不可达 → 路由查 PG 直连
+L2(PG 降级): PG 不可达 → 不注入历史，仅透传
+L3(全降级): Gateway 不可达 → 飞书直连 OpenClaw (Zero Blast Radius)
 ```
 
-### 转移矩阵（6 条路径 × 双向 = 12 个测试）
+### 转移矩阵（12 条路径）
 
 | # | 转移 | 触发 | 验证点 |
 |---|------|------|--------|
-| D1 | L1→L2 | PG 断连 | 消息透传不丢，/readyz 503，错误日志有记录 |
-| D2 | L2→L1 | PG 恢复 | 历史注入恢复，/readyz 200 |
-| D3 | L1→L3 | Redis 断连 | 路由查 PG 直连，响应时间增加 < 50ms |
-| D4 | L3→L1 | Redis 恢复 | Redis 缓存恢复，SETNX 回填 |
-| D5 | L2→L3 | PG 断连期间 Redis 也断 | 双重降级，Gateway 不崩溃 |
-| D6 | L3→L2→L1 | Redis 恢复 → PG 恢复 | 逐步恢复，每级 /readyz 正确反映 |
-| D7 | L1→L0 | Gateway 进程 kill | 飞书直连 OpenClaw，基本消息不丢 |
-| D8 | L0→L1 | Gateway 重启 | 飞书检测 /readyz → 切回 Gateway 增强模式 |
+| D1 | L0→L1 | Redis 断连 | 路由查 PG 直连，响应时间增加 < 50ms |
+| D2 | L1→L0 | Redis 恢复 | Redis 缓存恢复，SETNX 回填 |
+| D3 | L0→L2 | PG 断连 | 消息透传不丢，/readyz 503，错误日志有记录 |
+| D4 | L2→L0 | PG 恢复 | 历史注入恢复，/readyz 200 |
+| D5 | L0→L3 | Gateway 进程 kill | 飞书直连 OpenClaw，基本消息不丢 |
+| D6 | L3→L0 | Gateway 重启 | 飞书检测 /readyz → 切回 Gateway 增强模式 |
+| D7 | L1→L2 | Redis 断连期间 PG 也断 | 双重降级，Gateway 不崩溃 |
+| D8 | L2→L0 | PG 恢复(Redis 仍断) | 先恢复 L1，Redis 恢复后回到 L0 |
+| D9 | L0→L2→L3 | PG 断 → Gateway kill | 连续降级，每级状态正确 |
+| D10 | L3→L2→L1→L0 | 逐步恢复 | 每级 /readyz 正确反映当前状态
 
 ## 3. 监控指标验证
 

@@ -17,8 +17,11 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"sync"
+	"time"
 )
 
 // IMAdapter is the interface that all IM platform adapters must implement.
@@ -78,24 +81,65 @@ type FeishuAdapter struct {
 	gatewayURL     string
 	featureEnabled bool
 	httpClient     *http.Client
+
+	// Callback idempotency: prevent duplicate card.action.trigger processing.
+	// Feishu may retry on network errors within the 3s timeout window.
+	mu            sync.Mutex
+	recentActions map[string]time.Time // action_id → timestamp
 }
 
 // New creates a new FeishuAdapter.
 func New(gatewayURL string) *FeishuAdapter {
-	return &FeishuAdapter{
+	a := &FeishuAdapter{
 		gatewayURL:     gatewayURL,
 		featureEnabled: os.Getenv("FEATURE_GATEWAY_ENABLED") != "false",
 		httpClient:     &http.Client{},
+		recentActions:  make(map[string]time.Time),
+	}
+	go a.cleanupLoop()
+	return a
+}
+
+// markAction records an action_id and returns true if it's new (not a duplicate).
+func (a *FeishuAdapter) markAction(actionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, exists := a.recentActions[actionID]; exists {
+		return false
+	}
+	a.recentActions[actionID] = time.Now()
+	return true
+}
+
+// cleanupLoop removes expired action IDs every 5 minutes.
+func (a *FeishuAdapter) cleanupLoop() {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for range ticker.C {
+		a.mu.Lock()
+		cutoff := time.Now().Add(-10 * time.Minute)
+		for id, t := range a.recentActions {
+			if t.Before(cutoff) {
+				delete(a.recentActions, id)
+			}
+		}
+		a.mu.Unlock()
 	}
 }
 
 // SendMessage sends a text reply via Feishu.
-// Phase 1: placeholder.
+// Phase 1: placeholder. Logs the intent for debugging; real Feishu API in Phase 2.
 func (a *FeishuAdapter) SendMessage(ctx context.Context, userID, content string) error {
-	_ = ctx
-	_ = userID
-	_ = content
+	fmt.Printf("[feishu] SendMessage: user=%s content=%s\n", userID, truncateForLog(content, 100))
 	return nil
+}
+
+// truncateForLog limits a string for log output.
+func truncateForLog(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
 }
 
 // SendCard sends an interactive card to a user.
@@ -144,6 +188,14 @@ func (a *FeishuAdapter) HandleCardAction(w http.ResponseWriter, r *http.Request,
 	cb, err := ParseCardCallback(body)
 	if err != nil {
 		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)
+		return
+	}
+
+	// 1.5. Idempotency: skip duplicate callbacks (Feishu retries within 3s).
+	if !a.markAction(cb.ActionID) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		json.NewEncoder(w).Encode(map[string]string{"msg": "already processed"})
 		return
 	}
 

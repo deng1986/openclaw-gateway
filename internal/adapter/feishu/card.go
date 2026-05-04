@@ -469,9 +469,10 @@ func BuildLoadingCard(userID, sessionID, sessionName, userMessage string) json.R
 
 // FeishuCardCallback is the parsed payload from a Feishu card action callback.
 type FeishuCardCallback struct {
-	UserID  string          // user who performed the action
-	Action  CardAction      // parsed action type
-	Value   CardActionValue // full action value
+	ActionID string          // Feishu action_id for idempotency
+	UserID   string          // user who performed the action
+	Action   CardAction      // parsed action type
+	Value    CardActionValue // full action value
 }
 
 // ParseCardCallback parses a Feishu card action callback HTTP body.
@@ -480,9 +481,10 @@ type FeishuCardCallback struct {
 // Feishu sends the action value as a JSON string in action.value.
 func ParseCardCallback(raw []byte) (*FeishuCardCallback, error) {
 	var payload struct {
-		OpenID string `json:"open_id"`
-		UserID string `json:"user_id"`
-		Action struct {
+		ActionID string `json:"action_id"`
+		OpenID   string `json:"open_id"`
+		UserID   string `json:"user_id"`
+		Action   struct {
 			Value string `json:"value"` // JSON-encoded CardActionValue
 		} `json:"action"`
 	}
@@ -501,9 +503,10 @@ func ParseCardCallback(raw []byte) (*FeishuCardCallback, error) {
 	}
 
 	return &FeishuCardCallback{
-		UserID:  userID,
-		Action:  val.Action,
-		Value:   val,
+		ActionID: payload.ActionID,
+		UserID:   userID,
+		Action:   val.Action,
+		Value:    val,
 	}, nil
 }
 

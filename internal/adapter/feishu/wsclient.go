@@ -332,19 +332,41 @@ func (c *WSClient) getAccessToken() (string, error) {
 //
 //	Response: {"code":0, "data":{"url":"wss://..."}}
 func (c *WSClient) getWSUrl(authHeader http.Header) (string, error) {
-	req, err := http.NewRequest(http.MethodPost, wsURLRESTAPI, nil)
+	// Try multiple methods/URLs — Feishu long-connection API may vary by app version.
+	// Primary: POST /open-apis/event/v1/ws/url (current docs)
+	// Fallback: GET /open-apis/event/v1/ws/url (older pattern)
+
+	url, err := c.tryGetWSUrl(http.MethodPost, wsURLRESTAPI, authHeader)
+	if err != nil {
+		log.Printf("[feishu-ws] POST ws/url failed: %v, trying GET...", err)
+		url, err = c.tryGetWSUrl(http.MethodGet, wsURLRESTAPI, authHeader)
+	}
+	return url, err
+}
+
+func (c *WSClient) tryGetWSUrl(method, url string, authHeader http.Header) (string, error) {
+	req, err := http.NewRequest(method, url, nil)
 	if err != nil {
 		return "", fmt.Errorf("create WS URL request: %w", err)
 	}
 	req.Header = authHeader
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("WS URL request: %w", err)
+		return "", fmt.Errorf("WS URL request (%s): %w", method, err)
 	}
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(resp.Body)
+
+	// Debug: log the raw response for troubleshooting.
+	log.Printf("[feishu-ws] WS URL %s response: HTTP %d body=%s",
+		method, resp.StatusCode, truncateForLog(string(respBody), 200))
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("WS URL %s: HTTP %d, body: %s", method, resp.StatusCode, truncateForLog(string(respBody), 100))
+	}
 
 	var result struct {
 		Code int    `json:"code"`
@@ -354,7 +376,7 @@ func (c *WSClient) getWSUrl(authHeader http.Header) (string, error) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("parse WS URL response: %w", err)
+		return "", fmt.Errorf("parse WS URL response (status=%d): %w", resp.StatusCode, err)
 	}
 
 	if result.Code != 0 {
@@ -362,8 +384,9 @@ func (c *WSClient) getWSUrl(authHeader http.Header) (string, error) {
 	}
 
 	if result.Data.URL == "" {
-		return "", fmt.Errorf("WS URL response empty")
+		return "", fmt.Errorf("WS URL response empty (code=%d)", result.Code)
 	}
 
+	log.Printf("[feishu-ws] WS URL obtained: %s", result.Data.URL)
 	return result.Data.URL, nil
 }

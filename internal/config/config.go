@@ -32,6 +32,10 @@ type Config struct {
 	// OpenClaw instances (comma-separated host:port pairs)
 	OpenClawInstances string
 
+	// Feishu
+	FeishuAppID     string
+	FeishuAppSecret string
+
 	// Message limits
 	maxTokensPerSession int
 
@@ -59,6 +63,8 @@ func Load() (*Config, error) {
 		RedisDB:               redisDB,
 		FeatureGatewayEnabled: getEnv("FEATURE_GATEWAY_ENABLED", "true") == "true",
 		OpenClawInstances:     getEnv("OPENCLAW_INSTANCES", "localhost:9000"),
+		FeishuAppID:           getEnv("FEISHU_APP_ID", ""),
+		FeishuAppSecret:       getEnv("FEISHU_APP_SECRET", ""),
 		maxTokensPerSession:   4000, // ~1000 tokens for 4k context window safety margin
 		PGTimeout:             5 * time.Second,
 		RedisTimeout:          3 * time.Second,

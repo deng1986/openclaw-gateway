@@ -66,8 +66,9 @@ func (c *WSClient) SetHandlers(
 //
 // Connection flow:
 //  1. POST /auth/v3/tenant_access_token/internal → tenant_access_token
-//  2. POST /event/v1/ws/url → dynamic WebSocket URL
-//  3. Dial the dynamic URL → read event loop
+//  2a. Try POST /event/v1/ws/url → dynamic wss:// URL (newer API)
+//  2b. Fallback: direct wss://open.feishu.cn/.../ws with Authorization header
+//  3. Read event loop
 func (c *WSClient) Start() error {
 	c.mu.Lock()
 	if c.running {
@@ -103,21 +104,7 @@ func (c *WSClient) Start() error {
 		default:
 		}
 
-		// Step 2: get the dynamic WebSocket URL from Feishu REST API.
-		wsURL, err := c.getWSUrl(authHeader)
-		if err != nil {
-			log.Printf("[feishu-ws] get WS URL failed: %v, retrying in 5s...", err)
-			select {
-			case <-c.stopCh:
-				return nil
-			case <-time.After(5 * time.Second):
-			}
-			continue
-		}
-
-		// Step 3: dial the dynamic URL (auth is embedded in URL params).
-		log.Printf("[feishu-ws] dialing: %s", wsURL)
-		conn, _, err := dialer.Dial(wsURL, nil)
+		conn, err := c.connectWS(dialer, authHeader)
 		if err != nil {
 			log.Printf("[feishu-ws] connect failed: %v, retrying in 5s...", err)
 			select {
@@ -146,6 +133,33 @@ func (c *WSClient) Start() error {
 		case <-time.After(5 * time.Second):
 		}
 	}
+}
+
+// connectWS attempts to establish a WebSocket connection.
+// Tries two approaches:
+//  1. REST API → dynamic URL (newer Feishu API)
+//  2. Direct wss:// dial with Authorization header (classic approach)
+func (c *WSClient) connectWS(dialer *websocket.Dialer, authHeader http.Header) (*websocket.Conn, error) {
+	// Approach 1: get dynamic WS URL via REST API.
+	wsURL, restErr := c.getWSUrl(authHeader)
+	if restErr == nil {
+		log.Printf("[feishu-ws] dialing dynamic URL: %s", wsURL)
+		conn, _, err := dialer.Dial(wsURL, nil)
+		if err == nil {
+			return conn, nil
+		}
+		log.Printf("[feishu-ws] dynamic URL dial failed: %v, trying direct...", err)
+	} else {
+		log.Printf("[feishu-ws] REST WS URL failed: %v, trying direct wss://...", restErr)
+	}
+
+	// Approach 2: direct wss:// connection with Authorization header.
+	log.Printf("[feishu-ws] dialing direct: %s", wsEventURL)
+	conn, _, err := dialer.Dial(wsEventURL, authHeader)
+	if err != nil {
+		return nil, fmt.Errorf("direct wss:// dial failed: %w", err)
+	}
+	return conn, nil
 }
 
 // Stop gracefully shuts down the WebSocket client.
@@ -325,68 +339,50 @@ func (c *WSClient) getAccessToken() (string, error) {
 	return result.TenantAccessToken, nil
 }
 
-// getWSUrl obtains the dynamic WebSocket URL from Feishu REST API.
-//
-//	POST /open-apis/event/v1/ws/url
-//	Authorization: Bearer <tenant_access_token>
-//
-//	Response: {"code":0, "data":{"url":"wss://..."}}
+// getWSUrl tries to obtain the dynamic WebSocket URL from Feishu REST API.
+// Returns the URL or an error if the endpoint is unavailable (404, etc.).
 func (c *WSClient) getWSUrl(authHeader http.Header) (string, error) {
-	// Try multiple methods/URLs — Feishu long-connection API may vary by app version.
-	// Primary: POST /open-apis/event/v1/ws/url (current docs)
-	// Fallback: GET /open-apis/event/v1/ws/url (older pattern)
+	// Try POST first, then GET — Feishu API method varies by app version.
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		req, err := http.NewRequest(method, wsURLRESTAPI, nil)
+		if err != nil {
+			continue
+		}
+		req.Header = authHeader.Clone()
+		req.Header.Set("Content-Type", "application/json; charset=utf-8")
 
-	url, err := c.tryGetWSUrl(http.MethodPost, wsURLRESTAPI, authHeader)
-	if err != nil {
-		log.Printf("[feishu-ws] POST ws/url failed: %v, trying GET...", err)
-		url, err = c.tryGetWSUrl(http.MethodGet, wsURLRESTAPI, authHeader)
-	}
-	return url, err
-}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			log.Printf("[feishu-ws] WS URL %s: %v", method, err)
+			continue
+		}
 
-func (c *WSClient) tryGetWSUrl(method, url string, authHeader http.Header) (string, error) {
-	req, err := http.NewRequest(method, url, nil)
-	if err != nil {
-		return "", fmt.Errorf("create WS URL request: %w", err)
-	}
-	req.Header = authHeader
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+		respBody, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
 
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("WS URL request (%s): %w", method, err)
-	}
-	defer resp.Body.Close()
+		log.Printf("[feishu-ws] WS URL %s: HTTP %d (body=%s)",
+			method, resp.StatusCode, truncateForLog(string(respBody), 100))
 
-	respBody, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			continue
+		}
 
-	// Debug: log the raw response for troubleshooting.
-	log.Printf("[feishu-ws] WS URL %s response: HTTP %d body=%s",
-		method, resp.StatusCode, truncateForLog(string(respBody), 200))
+		var result struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+			Data struct {
+				URL string `json:"url"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(respBody, &result); err != nil {
+			log.Printf("[feishu-ws] WS URL %s parse: %v", method, err)
+			continue
+		}
 
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("WS URL %s: HTTP %d, body: %s", method, resp.StatusCode, truncateForLog(string(respBody), 100))
-	}
-
-	var result struct {
-		Code int    `json:"code"`
-		Msg  string `json:"msg"`
-		Data struct {
-			URL string `json:"url"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", fmt.Errorf("parse WS URL response (status=%d): %w", resp.StatusCode, err)
+		if result.Code == 0 && result.Data.URL != "" {
+			return result.Data.URL, nil
+		}
 	}
 
-	if result.Code != 0 {
-		return "", fmt.Errorf("WS URL error: code=%d msg=%s", result.Code, result.Msg)
-	}
-
-	if result.Data.URL == "" {
-		return "", fmt.Errorf("WS URL response empty (code=%d)", result.Code)
-	}
-
-	log.Printf("[feishu-ws] WS URL obtained: %s", result.Data.URL)
-	return result.Data.URL, nil
+	return "", fmt.Errorf("WS URL unavailable")
 }

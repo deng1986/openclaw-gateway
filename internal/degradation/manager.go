@@ -59,42 +59,45 @@ const (
 // Safe for concurrent use.
 type Manager struct {
 	mu    sync.RWMutex
-	level atomic.Int32
+	level int32 // atomic access via sync/atomic
 
 	// Component health status (set by /readyz checks)
-	pgHealthy     atomic.Bool
-	redisHealthy  atomic.Bool
-	openclawHealthy atomic.Bool
+	pgHealthy       int32 // atomic: 1=ok, 0=down
+	redisHealthy    int32
+	openclawHealthy int32
 }
 
 // NewManager creates a degradation manager at L0 (full).
 func NewManager() *Manager {
 	m := &Manager{}
-	m.level.Store(int32(LevelFull))
-	m.pgHealthy.Store(true)
-	m.redisHealthy.Store(true)
-	m.openclawHealthy.Store(true)
+	atomic.StoreInt32(&m.level, int32(LevelFull))
+	atomic.StoreInt32(&m.pgHealthy, 1)
+	atomic.StoreInt32(&m.redisHealthy, 1)
+	atomic.StoreInt32(&m.openclawHealthy, 1)
 	return m
 }
 
 // Level returns the current degradation level.
 func (m *Manager) Level() Level {
-	return Level(m.level.Load())
+	return Level(atomic.LoadInt32(&m.level))
 }
+
+func (m *Manager) pgOK() bool    { return atomic.LoadInt32(&m.pgHealthy) == 1 }
+func (m *Manager) redisOK() bool { return atomic.LoadInt32(&m.redisHealthy) == 1 }
+func (m *Manager) openclawOK() bool { return atomic.LoadInt32(&m.openclawHealthy) == 1 }
 
 // UpdateHealth records component health status and recalculates level.
 // Called by /readyz health checks.
 func (m *Manager) UpdateHealth(pgOK, redisOK, openclawOK bool) Level {
 	oldLevel := m.Level()
 
-	m.mu.Lock()
-	m.pgHealthy.Store(pgOK)
-	m.redisHealthy.Store(redisOK)
-	m.openclawHealthy.Store(openclawOK)
-	m.mu.Unlock()
+	val := func(b bool) int32 { if b { return 1 }; return 0 }
+	atomic.StoreInt32(&m.pgHealthy, val(pgOK))
+	atomic.StoreInt32(&m.redisHealthy, val(redisOK))
+	atomic.StoreInt32(&m.openclawHealthy, val(openclawOK))
 
 	newLevel := m.calculateLevel()
-	m.level.Store(int32(newLevel))
+	atomic.StoreInt32(&m.level, int32(newLevel))
 
 	if oldLevel != newLevel {
 		log.Printf("degradation transition: %s → %s (pg=%v redis=%v openclaw=%v)",
@@ -109,10 +112,10 @@ func (m *Manager) UpdateHealth(pgOK, redisOK, openclawOK bool) Level {
 // it only affects message forwarding error handling. L3 (GatewayDown) is
 // triggered externally when the Feishu adapter can't reach Gateway's /readyz.
 func (m *Manager) calculateLevel() Level {
-	if !m.pgHealthy.Load() {
+	if atomic.LoadInt32(&m.pgHealthy) != 1 {
 		return LevelPGDown
 	}
-	if !m.redisHealthy.Load() {
+	if atomic.LoadInt32(&m.redisHealthy) != 1 {
 		return LevelRedisDown
 	}
 	return LevelFull
@@ -184,7 +187,9 @@ func (m *Manager) IsCritical() bool {
 
 // HealthSummary returns component health for metrics and /readyz.
 func (m *Manager) HealthSummary() (pgOK, redisOK, openclawOK bool) {
-	return m.pgHealthy.Load(), m.redisHealthy.Load(), m.openclawHealthy.Load()
+	return atomic.LoadInt32(&m.pgHealthy) == 1,
+		atomic.LoadInt32(&m.redisHealthy) == 1,
+		atomic.LoadInt32(&m.openclawHealthy) == 1
 }
 
 // DegradationMiddleware is an HTTP middleware that injects the degradation

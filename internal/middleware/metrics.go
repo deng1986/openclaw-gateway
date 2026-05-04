@@ -9,20 +9,21 @@ import (
 )
 
 // Metrics holds counters and gauges for Prometheus exposition.
-// All methods are safe for concurrent use.
+// Uses sync/atomic functions (not types) for Go 1.16 compatibility.
 type Metrics struct {
-	// Counters (monotonically increasing)
-	httpRequestsTotal    atomic.Int64
-	httpRequestsByStatus [6]atomic.Int64 // indexed by status class: 0=info, 1=2xx, 2=3xx, 3=4xx, 4=5xx, 5=other
+	httpRequestsTotal       int64 // atomic counter
+	httpRequests2xx         int64 // atomic counter
+	httpRequests3xx         int64 // atomic counter
+	httpRequests4xx         int64 // atomic counter
+	httpRequests5xx         int64 // atomic counter
+	httpRequestsOther       int64 // atomic counter
 
-	// Gauges (point-in-time)
-	mu               sync.RWMutex
-	sessionsActive   int64
-	openclawHealthy  int64 // 1 = all healthy, 0 = some down
-	pgHealthy        int64
-	redisHealthy     int64
+	mu              sync.RWMutex
+	sessionsActive  int64
+	openclawHealthy int64
+	pgHealthy       int64
+	redisHealthy    int64
 
-	// Uptime
 	startTime time.Time
 }
 
@@ -32,11 +33,19 @@ func NewMetrics() *Metrics {
 }
 
 // RecordRequest increments request counters.
-func (m *Metrics) RecordRequest(status int, duration time.Duration) {
-	m.httpRequestsTotal.Add(1)
-	class := statusClass(status)
-	if class < int64(len(m.httpRequestsByStatus)) {
-		m.httpRequestsByStatus[class].Add(1)
+func (m *Metrics) RecordRequest(status int) {
+	atomic.AddInt64(&m.httpRequestsTotal, 1)
+	switch {
+	case status < 300:
+		atomic.AddInt64(&m.httpRequests2xx, 1)
+	case status < 400:
+		atomic.AddInt64(&m.httpRequests3xx, 1)
+	case status < 500:
+		atomic.AddInt64(&m.httpRequests4xx, 1)
+	case status < 600:
+		atomic.AddInt64(&m.httpRequests5xx, 1)
+	default:
+		atomic.AddInt64(&m.httpRequestsOther, 1)
 	}
 }
 
@@ -77,16 +86,16 @@ func (m *Metrics) Handler() http.Handler {
 
 		uptime := time.Since(m.startTime).Seconds()
 
-		// Standard Prometheus text format
 		fmt.Fprintf(w, "# HELP gateway_http_requests_total Total HTTP requests.\n")
 		fmt.Fprintf(w, "# TYPE gateway_http_requests_total counter\n")
-		fmt.Fprintf(w, "gateway_http_requests_total %d\n", m.httpRequestsTotal.Load())
+		fmt.Fprintf(w, "gateway_http_requests_total %d\n", atomic.LoadInt64(&m.httpRequestsTotal))
 
 		fmt.Fprintf(w, "# HELP gateway_http_requests_by_status HTTP requests by status class.\n")
 		fmt.Fprintf(w, "# TYPE gateway_http_requests_by_status counter\n")
-		for i, label := range []string{"info", "2xx", "3xx", "4xx", "5xx", "other"} {
-			fmt.Fprintf(w, "gateway_http_requests_by_status{status=\"%s\"} %d\n", label, m.httpRequestsByStatus[i].Load())
-		}
+		fmt.Fprintf(w, "gateway_http_requests_by_status{status=\"2xx\"} %d\n", atomic.LoadInt64(&m.httpRequests2xx))
+		fmt.Fprintf(w, "gateway_http_requests_by_status{status=\"3xx\"} %d\n", atomic.LoadInt64(&m.httpRequests3xx))
+		fmt.Fprintf(w, "gateway_http_requests_by_status{status=\"4xx\"} %d\n", atomic.LoadInt64(&m.httpRequests4xx))
+		fmt.Fprintf(w, "gateway_http_requests_by_status{status=\"5xx\"} %d\n", atomic.LoadInt64(&m.httpRequests5xx))
 
 		fmt.Fprintf(w, "# HELP gateway_sessions_active Number of active sessions.\n")
 		fmt.Fprintf(w, "# TYPE gateway_sessions_active gauge\n")
@@ -107,26 +116,8 @@ func (m *Metrics) Handler() http.Handler {
 // MetricsMiddleware is an HTTP middleware that records request metrics.
 func (m *Metrics) MetricsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
 		wrapped := &responseWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(wrapped, r)
-		m.RecordRequest(wrapped.status, time.Since(start))
+		m.RecordRequest(wrapped.status)
 	})
-}
-
-func statusClass(status int) int64 {
-	switch {
-	case status < 200:
-		return 0 // info (1xx)
-	case status < 300:
-		return 1 // 2xx
-	case status < 400:
-		return 2 // 3xx
-	case status < 500:
-		return 3 // 4xx
-	case status < 600:
-		return 4 // 5xx
-	default:
-		return 5
-	}
 }

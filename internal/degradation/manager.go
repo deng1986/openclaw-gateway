@@ -14,6 +14,7 @@ package degradation
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -45,7 +46,7 @@ func (l Level) String() string {
 	}
 }
 
-// Behvior describes what a component should do at a given level.
+// Behavior describes what a component should do at a given level.
 type Behavior int
 
 const (
@@ -96,8 +97,13 @@ func (m *Manager) UpdateHealth(pgOK, redisOK, openclawOK bool) Level {
 	m.level.Store(int32(newLevel))
 
 	if oldLevel != newLevel {
-		// Log transition (caller should use structured logging)
-		_ = oldLevel
+		slog.Info("degradation transition",
+			"from", oldLevel.String(),
+			"to", newLevel.String(),
+			"pg_healthy", pgOK,
+			"redis_healthy", redisOK,
+			"openclaw_healthy", openclawOK,
+		)
 	}
 	return newLevel
 }

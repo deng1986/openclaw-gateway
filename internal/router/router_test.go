@@ -262,3 +262,214 @@ func TestRouter_ConcurrentBinding(t *testing.T) {
 		}
 	}
 }
+
+// ---- Concurrency tests (5) ----
+
+// TestRouter_ConcurrentDifferentSessions verifies that concurrent binding
+// of different sessions does not interfere.
+func TestRouter_ConcurrentDifferentSessions(t *testing.T) {
+	rs := newMockRouteStore()
+	ip := newMockInstancePool([]string{"inst-001", "inst-002", "inst-003"})
+	r := New(rs, ip)
+
+	sessions := []string{"sess-1", "sess-2", "sess-3", "sess-4", "sess-5"}
+	var wg sync.WaitGroup
+	results := make(map[string]string)
+	var mu sync.Mutex
+
+	for _, sid := range sessions {
+		wg.Add(1)
+		go func(sessionID string) {
+			defer wg.Done()
+			id, err := r.Route(context.Background(), sessionID)
+			if err != nil {
+				t.Errorf("session %s: unexpected error: %v", sessionID, err)
+				return
+			}
+			mu.Lock()
+			results[sessionID] = id
+			mu.Unlock()
+		}(sid)
+	}
+	wg.Wait()
+
+	if len(results) != 5 {
+		t.Errorf("expected 5 bindings, got %d", len(results))
+	}
+
+	// Each session should have a binding.
+	for _, sid := range sessions {
+		if results[sid] == "" {
+			t.Errorf("session %s: no binding", sid)
+		}
+	}
+}
+
+// TestRouter_ReBindRaceWithUnhealthy verifies that re-bind under concurrent
+// access when an instance goes unhealthy does not cause split-brain.
+func TestRouter_ReBindRaceWithUnhealthy(t *testing.T) {
+	rs := newMockRouteStore()
+	// Only one instance — so when it goes unhealthy, re-bind will fail.
+	ip := newMockInstancePool([]string{"inst-001"})
+	r := New(rs, ip)
+
+	// First bind.
+	firstID, err := r.Route(context.Background(), "sess-rebind")
+	if err != nil {
+		t.Fatalf("initial bind: %v", err)
+	}
+	if firstID != "inst-001" {
+		t.Fatalf("expected inst-001, got %s", firstID)
+	}
+
+	// Mark unhealthy — pool is now empty.
+	ip.markUnhealthy("inst-001")
+
+	// Concurrent re-bind attempts should see the same error (no healthy instances).
+	var wg sync.WaitGroup
+	errCount := int32(0)
+	var mu sync.Mutex
+
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := r.Route(context.Background(), "sess-rebind")
+			mu.Lock()
+			if err != nil {
+				errCount++
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	if errCount != 5 {
+		t.Errorf("expected 5 errors (no healthy instances), got %d", errCount)
+	}
+}
+
+// TestRouter_ConcurrentLookupDuringBind verifies that reads (Lookup) and
+// writes (Bind) do not block each other.
+func TestRouter_ConcurrentLookupDuringBind(t *testing.T) {
+	rs := newMockRouteStore()
+	ip := newMockInstancePool([]string{"inst-001", "inst-002"})
+	r := New(rs, ip)
+
+	var wg sync.WaitGroup
+	sessions := make([]string, 20)
+	for i := range sessions {
+		sessions[i] = "sess-lookup-" + string(rune('a'+i%26)) + string(rune('0'+i/26))
+	}
+
+	// Writers: bind all sessions concurrently.
+	for _, sid := range sessions {
+		wg.Add(1)
+		go func(sessionID string) {
+			defer wg.Done()
+			r.Route(context.Background(), sessionID)
+		}(sid)
+	}
+
+	// Readers: repeatedly lookup during binding.
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				sid := sessions[(idx+j)%len(sessions)]
+				r.Route(context.Background(), sid)
+			}
+		}(i)
+	}
+
+	wg.Wait()
+
+	// All sessions should have bindings after the dust settles.
+	for _, sid := range sessions {
+		instanceID, err := rs.Lookup(context.Background(), sid)
+		if err != nil {
+			t.Errorf("lookup %s: %v", sid, err)
+		}
+		if instanceID == "" {
+			t.Errorf("session %s: no binding after concurrent lookup+write", sid)
+		}
+	}
+}
+
+// TestRouter_ManyConcurrentSessions stress-tests 50 concurrent sessions
+// all binding simultaneously.
+func TestRouter_ManyConcurrentSessions(t *testing.T) {
+	rs := newMockRouteStore()
+	ip := newMockInstancePool([]string{"inst-001", "inst-002", "inst-003"})
+	r := New(rs, ip)
+
+	const numSessions = 50
+	var wg sync.WaitGroup
+	results := make(map[string]string)
+	var mu sync.Mutex
+	errCount := int32(0)
+
+	for i := 0; i < numSessions; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sid := "sess-stress-" + string(rune('0'+idx/100)) + string(rune('0'+(idx/10)%10)) + string(rune('0'+idx%10))
+			id, err := r.Route(context.Background(), sid)
+			if err != nil {
+				mu.Lock()
+				errCount++
+				mu.Unlock()
+				return
+			}
+			mu.Lock()
+			results[sid] = id
+			mu.Unlock()
+		}(i)
+	}
+	wg.Wait()
+
+	if errCount > 0 {
+		t.Errorf("unexpected errors: %d", errCount)
+	}
+	if len(results) != numSessions {
+		t.Errorf("expected %d bindings, got %d", numSessions, len(results))
+	}
+
+	// Verify affinity: repeated call returns same instance.
+	for sid, expected := range results {
+		got, err := r.Route(context.Background(), sid)
+		if err != nil {
+			t.Errorf("affinity check %s: %v", sid, err)
+		}
+		if got != expected {
+			t.Errorf("affinity violation for %s: expected %s, got %s", sid, expected, got)
+		}
+	}
+}
+
+// TestRouter_EmptyPoolRecovery verifies that Route correctly reports errors
+// when no instances exist, and recovers when instances become available.
+func TestRouter_EmptyPoolRecovery(t *testing.T) {
+	rs := newMockRouteStore()
+	// Start with empty pool.
+	ip := newMockInstancePool(nil)
+	r := New(rs, ip)
+
+	_, err := r.Route(context.Background(), "sess-empty")
+	if err == nil {
+		t.Fatal("expected error for empty pool")
+	}
+
+	// Simulate pool recovery — add an instance.
+	ip.healthy = []string{"inst-recovered"}
+	ip.unhealthy = make(map[string]bool)
+
+	instanceID, err := r.Route(context.Background(), "sess-empty")
+	if err != nil {
+		t.Fatalf("unexpected error after recovery: %v", err)
+	}
+	if instanceID != "inst-recovered" {
+		t.Errorf("expected inst-recovered, got %s", instanceID)
+	}
+}

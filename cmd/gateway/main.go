@@ -29,6 +29,8 @@ import (
 	"gateway/internal/session"
 	"gateway/internal/storage"
 
+	feishu "gateway/internal/adapter/feishu"
+
 	"github.com/go-redis/redis/v8"
 	"github.com/jackc/pgx/v4/pgxpool"
 )
@@ -87,6 +89,9 @@ func main() {
 	// Session CRUD.
 	apiMux.HandleFunc("/api/sessions", srv.handleSessions)
 	apiMux.HandleFunc("/api/sessions/", srv.handleSessionResource)
+
+	// Feishu card interaction callback.
+	apiMux.HandleFunc("/api/feishu/callback", srv.handleFeishuCallback)
 
 	// Debug (operational endpoints, not under /api/sessions).
 	apiMux.HandleFunc("/debug/route-table", srv.handleRouteTable)
@@ -427,4 +432,135 @@ func parseInstances(raw string) []string {
 		}
 	}
 	return result
+}
+
+// ---- Feishu card callback handler ----
+
+// handleFeishuCallback processes card.action.trigger callbacks from Feishu.
+// It dispatches to the appropriate business logic based on the action type.
+func (s *server) handleFeishuCallback(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	body, err := readBody(r)
+	if err != nil {
+		http.Error(w, `{"msg":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+
+	cb, err := feishu.ParseCardCallback(body)
+	if err != nil {
+		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)
+		return
+	}
+
+	// Synchronous ACK (must complete within 3s Feishu timeout).
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"toast": "已收到"})
+
+	// Asynchronous processing.
+	go s.processCardAction(cb)
+}
+
+// processCardAction handles the business logic for a card action asynchronously.
+// This runs after the 3s Feishu ACK, so OpenClaw latencies are not constrained.
+func (s *server) processCardAction(cb *feishu.FeishuCardCallback) {
+	ctx := context.Background()
+
+	switch string(cb.Action) {
+	case string(feishu.ActionListSessions):
+		sessions, err := s.pgStore.ListSessions(ctx, cb.UserID)
+		if err != nil {
+			log.Printf("list sessions: %v", err)
+			return
+		}
+		var items []feishu.SessionCardItem
+		for _, sess := range sessions {
+			instanceID, _ := s.routeStore.Lookup(ctx, sess.ID)
+			isActive := instanceID != ""
+			items = append(items, feishu.SessionCardItem{
+				ID:        sess.ID,
+				Name:      sess.Name,
+				CreatedAt: sess.CreatedAt.Format("2006-01-02"),
+				IsActive:  isActive,
+				Status:    "active",
+			})
+		}
+		_ = feishu.BuildSessionListCard(cb.UserID, items)
+
+	case string(feishu.ActionNewSession):
+		sess := &session.Session{
+			UserID: cb.UserID,
+			Name:   cb.Value.SessionID,
+		}
+		if sess.Name == "" {
+			sess.Name = "新会话"
+		}
+		if err := s.pgStore.CreateSession(ctx, sess); err != nil {
+			log.Printf("create session via card: %v", err)
+			return
+		}
+		_ = feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
+			ID:        sess.ID,
+			Name:      sess.Name,
+			CreatedAt: sess.CreatedAt.Format("2006-01-02"),
+			IsActive:  true,
+			Status:    "active",
+		})
+
+	case string(feishu.ActionSwitchSession):
+		sess, err := s.pgStore.GetSession(ctx, cb.Value.SessionID)
+		if err != nil || sess == nil {
+			log.Printf("switch session not found: %s", cb.Value.SessionID)
+			return
+		}
+		_, err = s.router.Route(ctx, cb.Value.SessionID)
+		if err != nil {
+			log.Printf("route session %s: %v", cb.Value.SessionID, err)
+			return
+		}
+		_ = feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
+			ID:       cb.Value.SessionID,
+			Name:     sess.Name,
+			IsActive: true,
+			Status:   "active",
+		})
+
+	case string(feishu.ActionDeleteSession):
+		sess, err := s.pgStore.GetSession(ctx, cb.Value.SessionID)
+		if err != nil || sess == nil {
+			log.Printf("delete session not found: %s", cb.Value.SessionID)
+			return
+		}
+		if err := s.routeStore.Unbind(ctx, cb.Value.SessionID); err != nil {
+			log.Printf("unbind session %s: %v", cb.Value.SessionID, err)
+		}
+		if err := s.pgStore.DeleteSession(ctx, cb.Value.SessionID); err != nil {
+			log.Printf("delete session %s: %v", cb.Value.SessionID, err)
+			return
+		}
+		_ = feishu.BuildSessionDeletedCard(cb.UserID, sess.Name)
+
+	default:
+		log.Printf("unknown card action: %s", cb.Action)
+	}
+}
+
+// readBody reads the full HTTP request body.
+func readBody(r *http.Request) ([]byte, error) {
+	if r.ContentLength <= 0 {
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+	body := make([]byte, r.ContentLength)
+	if _, err := r.Body.Read(body); err != nil {
+		return nil, err
+	}
+	return body, nil
 }

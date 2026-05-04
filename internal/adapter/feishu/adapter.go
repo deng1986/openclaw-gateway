@@ -1,9 +1,22 @@
 // Package feishu implements the Feishu (Lark) IM adapter.
-// It provides the IMAdapter interface and a mock implementation for testing.
+//
+// Phase 1 Card Interaction Model:
+//
+//	Feishu card buttons → card.action.trigger callback (3s timeout)
+//	→ Gateway synchronous ACK (<3s) + goroutine async OpenClaw call
+//	→ Delayed card update via Feishu card update API
+//
+// Architecture:
+//
+//	User clicks card button
+//	  → Feishu POST /api/feishu/callback (card.action.trigger)
+//	  → Gateway: parse action, return ACK within 3s
+//	  → goroutine: route session, call OpenClaw, update card
 package feishu
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"os"
 )
@@ -11,20 +24,56 @@ import (
 // IMAdapter is the interface that all IM platform adapters must implement.
 // Future platforms (WeChat Work, DingTalk) implement this same interface.
 type IMAdapter interface {
-	// ParseMessage extracts a user message from a raw IM webhook payload.
-	// Returns the user ID, optional session ID, and message content.
-	ParseMessage(ctx context.Context, raw []byte) (userID, sessionID, content string, err error)
+	// =========================================================================
+	// Message (Phase 1 placeholder — used for simple text responses)
+	// =========================================================================
 
-	// SendMessage sends a reply back to the IM platform.
+	// SendMessage sends a text message reply to the IM platform.
 	SendMessage(ctx context.Context, userID, content string) error
 
 	// IsGatewayAvailable checks whether the Gateway /readyz endpoint is healthy.
-	// Returns true if the Gateway is ready to handle requests with session capability.
 	IsGatewayAvailable(ctx context.Context) bool
+
+	// =========================================================================
+	// Card interaction (Phase 1 core)
+	// =========================================================================
+
+	// SendCard sends an interactive card to a user.
+	// Returns a card instance ID for later updates.
+	SendCard(ctx context.Context, userID string, card json.RawMessage) (cardID string, err error)
+
+	// UpdateCard updates an existing card (delayed update after OpenClaw processing).
+	// mode: "replace" (full replacement) or "append" (partial update).
+	UpdateCard(ctx context.Context, cardID string, card json.RawMessage, mode string) error
+
+	// =========================================================================
+	// Card callback handling
+	// =========================================================================
+
+	// HandleCardAction processes a card.action.trigger HTTP callback from Feishu.
+	// It should:
+	//   1. Parse the card action from the request body
+	//   2. Return a synchronous ACK within 3s (writes to w directly)
+	//   3. Call onAction asynchronously (via goroutine) for actual business logic
+	//
+	// onAction receives the parsed callback and returns either:
+	//   - A card update to send back to the user (card + cardID for update)
+	//   - An error, which triggers an error card
+	HandleCardAction(w http.ResponseWriter, r *http.Request, onAction func(ctx context.Context, cb *FeishuCardCallback) (*CardResponse, error))
 }
 
+// CardResponse is returned by card action handlers to describe the response card.
+type CardResponse struct {
+	CardID    string          // ID of the card to update, empty for new card
+	Card      json.RawMessage // card JSON payload
+	UpdateMode string         // "replace" or "append"
+}
+
+// ============================================================================
+// FeishuAdapter
+// ============================================================================
+
 // FeishuAdapter implements IMAdapter for Feishu (Lark) platform.
-// Phase 1: parses feishu command-style messages (/session new, /session switch <id>, /session list).
 type FeishuAdapter struct {
 	gatewayURL     string
 	featureEnabled bool
@@ -40,27 +89,8 @@ func New(gatewayURL string) *FeishuAdapter {
 	}
 }
 
-// ParseMessage parses a Feishu webhook payload.
-// Extracts user_id, session_id (from command if present), and content.
-// Phase 1: simple text-based parsing. Phase 2: can upgrade to structured Feishu card interactions.
-func (a *FeishuAdapter) ParseMessage(ctx context.Context, raw []byte) (userID, sessionID, content string, err error) {
-	// Phase 1: placeholder — real implementation parses Feishu webhook JSON.
-	// Expected Feishu webhook format:
-	// {
-	//   "sender": {"id": "user_xxx"},
-	//   "message": {"content": "{\"text\":\"hello\"}"}
-	// }
-	//
-	// Commands are parsed from the text content:
-	//   /session new         → create new session
-	//   /session switch <id> → switch to session
-	//   /session list        → list sessions
-	_ = ctx
-	_ = raw
-	return "", "", "", nil
-}
-
-// SendMessage sends a reply via Feishu webhook reply API.
+// SendMessage sends a text reply via Feishu.
+// Phase 1: placeholder.
 func (a *FeishuAdapter) SendMessage(ctx context.Context, userID, content string) error {
 	_ = ctx
 	_ = userID
@@ -68,15 +98,101 @@ func (a *FeishuAdapter) SendMessage(ctx context.Context, userID, content string)
 	return nil
 }
 
+// SendCard sends an interactive card to a user.
+// Phase 1: placeholder. Real implementation calls Feishu message API with msg_type=interactive.
+func (a *FeishuAdapter) SendCard(ctx context.Context, userID string, card json.RawMessage) (string, error) {
+	_ = ctx
+	_ = userID
+	_ = card
+	return "mock-card-id", nil
+}
+
+// UpdateCard updates an existing card.
+// Phase 1: placeholder. Real implementation calls Feishu card update API.
+func (a *FeishuAdapter) UpdateCard(ctx context.Context, cardID string, card json.RawMessage, mode string) error {
+	_ = ctx
+	_ = cardID
+	_ = card
+	_ = mode
+	return nil
+}
+
 // IsGatewayAvailable checks Gateway /readyz endpoint.
-// Returns true if the Gateway is healthy and FEATURE_GATEWAY_ENABLED is true.
-// This implements the Zero Blast Radius design: Feishu defaults to direct OpenClaw,
-// Gateway is an opt-in enhancement.
 func (a *FeishuAdapter) IsGatewayAvailable(ctx context.Context) bool {
 	if !a.featureEnabled {
 		return false
 	}
-	// Phase 1: placeholder — real implementation does HTTP GET /readyz.
 	_ = ctx
 	return a.featureEnabled
+}
+
+// HandleCardAction processes a card.action.trigger callback.
+//
+// Pattern: synchronous ACK + asynchronous processing.
+//
+//	1. Parse the callback body into FeishuCardCallback
+//	2. Write HTTP 200 ACK immediately (within 3s Feishu timeout)
+//	3. Launch goroutine: call onAction → update card or show error
+func (a *FeishuAdapter) HandleCardAction(w http.ResponseWriter, r *http.Request, onAction func(ctx context.Context, cb *FeishuCardCallback) (*CardResponse, error)) {
+	// 1. Parse the callback.
+	body, err := readBody(r)
+	if err != nil {
+		http.Error(w, `{"msg":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+
+	cb, err := ParseCardCallback(body)
+	if err != nil {
+		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)
+		return
+	}
+
+	// 2. Synchronous ACK — must complete within 3s.
+	// Feishu expects a response with optional toast message.
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"toast": "已收到"})
+
+	// 3. Asynchronous processing — not constrained by the 3s timeout.
+	go func() {
+		resp, err := onAction(context.Background(), cb)
+		if err != nil {
+			// Show error card to user.
+			errCard := BuildErrorCard(cb.UserID, err.Error())
+			if resp != nil && resp.CardID != "" {
+				a.UpdateCard(context.Background(), resp.CardID, errCard, "replace")
+			} else {
+				a.SendCard(context.Background(), cb.UserID, errCard)
+			}
+			return
+		}
+		if resp == nil {
+			return
+		}
+		if resp.CardID != "" {
+			a.UpdateCard(context.Background(), resp.CardID, resp.Card, resp.UpdateMode)
+		} else {
+			a.SendCard(context.Background(), cb.UserID, resp.Card)
+		}
+	}()
+}
+
+// readBody reads the full request body.
+func readBody(r *http.Request) ([]byte, error) {
+	body := make([]byte, r.ContentLength)
+	if r.ContentLength > 0 {
+		if _, err := r.Body.Read(body); err != nil {
+			return nil, err
+		}
+	}
+	// For chunked or unknown length, use a simple scan approach.
+	if r.ContentLength <= 0 {
+		// Fallback: use json decoder to consume the body.
+		var raw json.RawMessage
+		if err := json.NewDecoder(r.Body).Decode(&raw); err != nil {
+			return nil, err
+		}
+		return raw, nil
+	}
+	return body, nil
 }

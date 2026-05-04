@@ -34,6 +34,7 @@ type WSClient struct {
 	// Handlers
 	onMessage     func(ctx context.Context, userID, content, sessionID string)
 	onCardAction  func(ctx context.Context, cb *FeishuCardCallback)
+	onCommand     func(ctx context.Context, userID, cmd, args string)
 }
 
 // NewWSClient creates a WebSocket client for Feishu event subscription.
@@ -50,9 +51,11 @@ func NewWSClient(appID, appSecret string) *WSClient {
 func (c *WSClient) SetHandlers(
 	onMessage func(ctx context.Context, userID, content, sessionID string),
 	onCardAction func(ctx context.Context, cb *FeishuCardCallback),
+	onCommand func(ctx context.Context, userID, cmd, args string),
 ) {
 	c.onMessage = onMessage
 	c.onCardAction = onCardAction
+	c.onCommand = onCommand
 }
 
 // Start connects to Feishu WS and begins event processing.
@@ -220,9 +223,33 @@ func (c *WSClient) handleTextMessage(event json.RawMessage) {
 
 	log.Printf("[feishu-ws] message: user=%s text=%s", userID, content.Text)
 
+	// Check for command prefix
+	if cmd, args := parseCommand(content.Text); cmd != "" {
+		if c.onCommand != nil {
+			c.onCommand(context.Background(), userID, cmd, args)
+		}
+		return
+	}
+
+	// Regular message — route to session handler
 	if c.onMessage != nil {
 		c.onMessage(context.Background(), userID, content.Text, "")
 	}
+}
+
+// parseCommand extracts a command from user text.
+// Commands: /session new <name>, /session list, /session switch <id>, /session delete <id>
+func parseCommand(text string) (cmd string, args string) {
+	if len(text) == 0 || text[0] != '/' {
+		return "", ""
+	}
+	// Split on first space to get command and args
+	for i := 1; i < len(text); i++ {
+		if text[i] == ' ' {
+			return text[:i], text[i+1:]
+		}
+	}
+	return text, ""
 }
 
 // handleCardAction parses and routes a card.action.trigger event.

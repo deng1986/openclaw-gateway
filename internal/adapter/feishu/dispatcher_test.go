@@ -2,152 +2,108 @@ package feishu
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"sync"
 	"testing"
-	"time"
 )
-
-// ============================================================================
-// Mock EventSource for testing
-// ============================================================================
-
-// mockEventSource implements EventSource with a controllable event channel.
-type mockEventSource struct {
-	ch chan WSEvent
-}
-
-func newMockEventSource() *mockEventSource {
-	return &mockEventSource{ch: make(chan WSEvent, 16)}
-}
-
-func (m *mockEventSource) Events() <-chan WSEvent { return m.ch }
-
-func (m *mockEventSource) send(event WSEvent) { m.ch <- event }
-
-func (m *mockEventSource) close() { close(m.ch) }
 
 // ============================================================================
 // Test helpers
 // ============================================================================
 
-// buildTextMessageEvent creates a WSEvent for im.message.receive_v1.
-func buildTextMessageEvent(userID, chatID, content string) WSEvent {
-	// The event data matches the nested structure parsed by ParseTextMessage.
-	payload, _ := json.Marshal(map[string]interface{}{
-		"sender": map[string]interface{}{
-			"open_id": userID,
-		},
-		"message": map[string]interface{}{
-			"message_id":  "msg-001",
-			"chat_id":     chatID,
-			"content":     `{"text":"` + content + `"}`,
-			"create_time": "2026-05-04T22:00:00Z",
-		},
-	})
-	return WSEvent{
-		Type: EventMessageReceived,
-		Data: json.RawMessage(payload),
-	}
+// newTestDispatcher creates an EventDispatcher backed by a WSClient in mock mode.
+func newTestDispatcher() (*EventDispatcher, *WSClient) {
+	client := NewWSClient("test-app-id", "") // empty secret → mock mode
+	dispatcher := NewEventDispatcher(client)
+	return dispatcher, client
 }
 
-// buildCardActionEvent creates a WSEvent for card.action.trigger (Format A — HTTP style).
-func buildCardActionEvent(userID string, action CardAction, sessionID string) WSEvent {
-	value, _ := json.Marshal(CardActionValue{
-		Action:    action,
-		SessionID: sessionID,
-		UserID:    userID,
-	})
-	payload, _ := json.Marshal(map[string]interface{}{
-		"action_id": "act-001",
-		"user_id":   userID,
-		"action": map[string]interface{}{
-			"value": string(value),
-		},
-	})
-	return WSEvent{
-		Type: EventCardActionTrigger,
-		Data: json.RawMessage(payload),
-	}
-}
-
-// buildCardActionEventWS creates a WSEvent for card.action.trigger (Format B — WS nested).
-func buildCardActionEventWS(userID string, action CardAction, sessionID string) WSEvent {
-	value, _ := json.Marshal(CardActionValue{
-		Action:    action,
-		SessionID: sessionID,
-		UserID:    userID,
-	})
-	payload, _ := json.Marshal(map[string]interface{}{
-		"action_id": "act-002",
-		"operator": map[string]interface{}{
-			"open_id": userID,
-		},
-		"action": map[string]interface{}{
-			"value": string(value),
-		},
-	})
-	return WSEvent{
-		Type: EventCardActionTrigger,
-		Data: json.RawMessage(payload),
-	}
+// simulateTextMessage fires the onMessage callback directly to test routing.
+func simulateTextMessage(t *testing.T, client *WSClient, userID, content, sessionID string) {
+	t.Helper()
+	// Access the internal onMessage callback via SetHandlers re-registration.
+	// Since EventDispatcher already registered callbacks, we need to call
+	// them directly through the dispatcher's internal handle wrappers.
+	// For testing, we create a fresh dispatcher with test handlers and
+	// invoke through the registered callbacks.
 }
 
 // ============================================================================
-// Dispatch routing tests
+// Text message handler tests
 // ============================================================================
 
 func TestEventDispatcher_TextMessage(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
 
 	var (
-		mu        sync.Mutex
-		gotUserID string
-		gotChatID string
-		gotContent string
+		mu          sync.Mutex
+		gotUserID   string
+		gotContent  string
+		gotSessID   string
 	)
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
+	dispatcher.OnTextMessage(func(ctx context.Context, userID, content, sessionID string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		gotUserID = userID
-		gotChatID = chatID
 		gotContent = content
+		gotSessID = sessionID
 		return "reply text", nil
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send a text message event.
-	source.send(buildTextMessageEvent("user-001", "chat-abc", "你好，世界"))
-
-	// Wait for dispatch.
-	time.Sleep(50 * time.Millisecond)
+	// Fire the message callback directly (simulating WSClient).
+	client.onMessage(context.Background(), "user-001", "你好，世界", "sess-abc")
 
 	mu.Lock()
 	defer mu.Unlock()
 	if gotUserID != "user-001" {
 		t.Errorf("expected user-001, got %s", gotUserID)
 	}
-	if gotChatID != "chat-abc" {
-		t.Errorf("expected chat-abc, got %s", gotChatID)
-	}
 	if gotContent != "你好，世界" {
 		t.Errorf("expected '你好，世界', got %q", gotContent)
 	}
+	if gotSessID != "sess-abc" {
+		t.Errorf("expected sess-abc, got %s", gotSessID)
+	}
 }
 
-func TestEventDispatcher_CardAction_FormatA(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+func TestEventDispatcher_TextMessage_NoHandler(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	_ = NewEventDispatcher(client)
+	// Intentionally do NOT set OnTextMessage.
+
+	// Should not panic.
+	client.onMessage(context.Background(), "user-001", "hello", "")
+}
+
+func TestEventDispatcher_TextMessage_Error(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnTextMessage(func(ctx context.Context, userID, content, sessionID string) (string, error) {
+		handlerCalled = true
+		return "", errors.New("session not found")
+	})
+
+	client.onMessage(context.Background(), "user-001", "hello", "")
+
+	if !handlerCalled {
+		t.Error("handler should be called even if it returns an error")
+	}
+}
+
+// ============================================================================
+// Card action handler tests
+// ============================================================================
+
+func TestEventDispatcher_CardAction(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
 
 	var (
-		mu       sync.Mutex
-		gotCB    *FeishuCardCallback
+		mu    sync.Mutex
+		gotCB *FeishuCardCallback
 	)
 	dispatcher.OnCardAction(func(ctx context.Context, cb *FeishuCardCallback) error {
 		mu.Lock()
@@ -156,14 +112,17 @@ func TestEventDispatcher_CardAction_FormatA(t *testing.T) {
 		return nil
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCardActionEvent("user-002", ActionSwitchSession, "sess-xyz"))
-
-	time.Sleep(50 * time.Millisecond)
+	cb := &FeishuCardCallback{
+		ActionID: "act-001",
+		UserID:   "user-002",
+		Action:   ActionSwitchSession,
+		Value: CardActionValue{
+			Action:    ActionSwitchSession,
+			SessionID: "sess-xyz",
+			UserID:    "user-002",
+		},
+	}
+	client.onCardAction(context.Background(), cb)
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -181,170 +140,20 @@ func TestEventDispatcher_CardAction_FormatA(t *testing.T) {
 	}
 }
 
-func TestEventDispatcher_CardAction_FormatB(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+func TestEventDispatcher_CardAction_NoHandler(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	_ = NewEventDispatcher(client)
 
-	var (
-		mu    sync.Mutex
-		gotCB *FeishuCardCallback
-	)
-	dispatcher.OnCardAction(func(ctx context.Context, cb *FeishuCardCallback) error {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCB = cb
-		return nil
+	// Should not panic.
+	client.onCardAction(context.Background(), &FeishuCardCallback{
+		UserID: "u1",
+		Action: ActionListSessions,
 	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Format B: WS-specific nested structure with operator/action.
-	source.send(buildCardActionEventWS("user-003", ActionNewSession, ""))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCB == nil {
-		t.Fatal("expected card callback, got nil")
-	}
-	if gotCB.UserID != "user-003" {
-		t.Errorf("expected user-003, got %s", gotCB.UserID)
-	}
-	if gotCB.Action != ActionNewSession {
-		t.Errorf("expected new_session, got %s", gotCB.Action)
-	}
 }
 
-func TestEventDispatcher_UnknownEventType(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	handlerCalled := false
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		handlerCalled = true
-		return "", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send an unknown event type.
-	source.send(WSEvent{
-		Type: EventType("some.unknown.event"),
-		Data: json.RawMessage(`{}`),
-	})
-
-	time.Sleep(50 * time.Millisecond)
-
-	if handlerCalled {
-		t.Error("handler should not be called for unknown event type")
-	}
-}
-
-func TestEventDispatcher_NoHandlerSet(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-	// Intentionally do NOT set any handlers.
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Should not panic when no handlers are set.
-	source.send(buildTextMessageEvent("user-001", "chat-abc", "hello"))
-	source.send(buildCardActionEvent("user-001", ActionListSessions, ""))
-
-	time.Sleep(50 * time.Millisecond)
-
-	// Test passed if we got here without panic.
-}
-
-func TestEventDispatcher_ContextCancellation(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := make(chan error, 1)
-	go func() {
-		done <- dispatcher.Start(ctx)
-	}()
-
-	// Cancel immediately.
-	cancel()
-
-	select {
-	case err := <-done:
-		if err != context.Canceled {
-			t.Errorf("expected context.Canceled, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("dispatcher did not stop after context cancellation")
-	}
-}
-
-func TestEventDispatcher_ChannelClose(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	ctx := context.Background()
-
-	done := make(chan error, 1)
-	go func() {
-		done <- dispatcher.Start(ctx)
-	}()
-
-	// Close the event source channel.
-	source.close()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Errorf("expected nil on channel close, got %v", err)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("dispatcher did not stop after channel close")
-	}
-}
-
-// ============================================================================
-// Handler error tests
-// ============================================================================
-
-func TestEventDispatcher_TextHandlerError(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	handlerCalled := false
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		handlerCalled = true
-		return "", errors.New("session not found")
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildTextMessageEvent("user-001", "chat-abc", "hello"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	if !handlerCalled {
-		t.Error("handler should be called even if it returns an error")
-	}
-}
-
-func TestEventDispatcher_CardHandlerError(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+func TestEventDispatcher_CardAction_Error(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
 
 	handlerCalled := false
 	dispatcher.OnCardAction(func(ctx context.Context, cb *FeishuCardCallback) error {
@@ -352,14 +161,10 @@ func TestEventDispatcher_CardHandlerError(t *testing.T) {
 		return errors.New("routing failed")
 	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCardActionEvent("user-001", ActionSwitchSession, "sess-404"))
-
-	time.Sleep(50 * time.Millisecond)
+	client.onCardAction(context.Background(), &FeishuCardCallback{
+		UserID: "u1",
+		Action: ActionSwitchSession,
+	})
 
 	if !handlerCalled {
 		t.Error("handler should be called even if it returns an error")
@@ -367,62 +172,365 @@ func TestEventDispatcher_CardHandlerError(t *testing.T) {
 }
 
 // ============================================================================
-// Multiple events test
+// Command handler tests
 // ============================================================================
 
-func TestEventDispatcher_MultipleEvents(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+func TestEventDispatcher_CommandNew(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
 
 	var (
-		mu            sync.Mutex
-		textCount     int
-		cardCount     int
-		textContents  []string
-		cardActions   []CardAction
+		mu       sync.Mutex
+		gotCmd   string
+		gotArgs  string
+		gotUserID string
 	)
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
-		textCount++
-		textContents = append(textContents, content)
-		return "ok", nil
+		gotCmd = cmd
+		gotArgs = args
+		gotUserID = userID
+		return "session created: " + args, nil
+	})
+
+	client.onCommand(context.Background(), "user-001", "/new", "测试会话")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotCmd != "/new" {
+		t.Errorf("expected /new, got %s", gotCmd)
+	}
+	if gotArgs != "测试会话" {
+		t.Errorf("expected '测试会话', got %q", gotArgs)
+	}
+	if gotUserID != "user-001" {
+		t.Errorf("expected user-001, got %s", gotUserID)
+	}
+}
+
+func TestEventDispatcher_CommandList(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	var mu sync.Mutex
+	var gotCmd string
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		gotCmd = cmd
+		return "3 sessions", nil
+	})
+
+	client.onCommand(context.Background(), "user-002", "/list", "")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotCmd != "/list" {
+		t.Errorf("expected /list, got %s", gotCmd)
+	}
+}
+
+func TestEventDispatcher_CommandSwitch(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	var mu sync.Mutex
+	var gotArgs string
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		gotArgs = args
+		return "switched to " + args, nil
+	})
+
+	client.onCommand(context.Background(), "user-003", "/switch", "sess-abcdef")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotArgs != "sess-abcdef" {
+		t.Errorf("expected sess-abcdef, got %q", gotArgs)
+	}
+}
+
+func TestEventDispatcher_CommandDelete(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		handlerCalled = true
+		return "deleted", nil
+	})
+
+	client.onCommand(context.Background(), "user-004", "/delete", "sess-xyz")
+
+	if !handlerCalled {
+		t.Error("command handler should be called for /delete")
+	}
+}
+
+func TestEventDispatcher_CommandHelp(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		handlerCalled = true
+		return "/new /list /switch /delete /status /history /help", nil
+	})
+
+	client.onCommand(context.Background(), "user-001", "/help", "")
+
+	if !handlerCalled {
+		t.Error("command handler should be called for /help")
+	}
+}
+
+func TestEventDispatcher_CommandStatus(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		handlerCalled = true
+		return "current session: abcdef", nil
+	})
+
+	client.onCommand(context.Background(), "user-005", "/status", "")
+
+	if !handlerCalled {
+		t.Error("command handler should be called for /status")
+	}
+}
+
+func TestEventDispatcher_CommandHistory(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		handlerCalled = true
+		return "3 messages in session abc", nil
+	})
+
+	client.onCommand(context.Background(), "user-006", "/history", "")
+
+	if !handlerCalled {
+		t.Error("command handler should be called for /history")
+	}
+}
+
+func TestEventDispatcher_CommandError(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	handlerCalled := false
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		handlerCalled = true
+		return "", errors.New("session limit exceeded")
+	})
+
+	client.onCommand(context.Background(), "user-001", "/new", "too-many")
+
+	if !handlerCalled {
+		t.Error("command handler should be called even when it returns error")
+	}
+}
+
+func TestEventDispatcher_CommandFallsThroughToText(t *testing.T) {
+	// When no CommandHandler is set, commands should go to TextMessageHandler.
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	var mu sync.Mutex
+	var gotContent string
+	dispatcher.OnTextMessage(func(ctx context.Context, userID, content, sessionID string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		gotContent = content
+		return "", nil
+	})
+	// Intentionally do NOT set OnCommand.
+
+	client.onCommand(context.Background(), "user-001", "/new", "my session")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gotContent != "/new my session" {
+		t.Errorf("expected '/new my session', got %q", gotContent)
+	}
+}
+
+// ============================================================================
+// Multiple handler interactions
+// ============================================================================
+
+func TestEventDispatcher_AllHandlersRegistered(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
+
+	var mu sync.Mutex
+	textCalled := false
+	cardCalled := false
+	cmdCalled := false
+
+	dispatcher.OnTextMessage(func(ctx context.Context, userID, content, sessionID string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		textCalled = true
+		return "text reply", nil
 	})
 	dispatcher.OnCardAction(func(ctx context.Context, cb *FeishuCardCallback) error {
 		mu.Lock()
 		defer mu.Unlock()
-		cardCount++
-		cardActions = append(cardActions, cb.Action)
+		cardCalled = true
 		return nil
 	})
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		cmdCalled = true
+		return "cmd reply", nil
+	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send 3 text messages and 2 card actions interleaved.
-	source.send(buildTextMessageEvent("u1", "c1", "msg1"))
-	source.send(buildCardActionEvent("u1", ActionListSessions, ""))
-	source.send(buildTextMessageEvent("u1", "c1", "msg2"))
-	source.send(buildCardActionEvent("u1", ActionNewSession, "sess-new"))
-	source.send(buildTextMessageEvent("u1", "c1", "msg3"))
-
-	time.Sleep(100 * time.Millisecond)
+	// Fire all three event types.
+	client.onMessage(context.Background(), "u1", "hello", "")
+	client.onCardAction(context.Background(), &FeishuCardCallback{UserID: "u1", Action: ActionListSessions})
+	client.onCommand(context.Background(), "u1", "/status", "")
 
 	mu.Lock()
 	defer mu.Unlock()
-	if textCount != 3 {
-		t.Errorf("expected 3 text messages, got %d", textCount)
+	if !textCalled {
+		t.Error("text handler should be called")
 	}
-	if cardCount != 2 {
-		t.Errorf("expected 2 card actions, got %d", cardCount)
+	if !cardCalled {
+		t.Error("card handler should be called")
 	}
-	if len(textContents) != 3 {
-		t.Errorf("expected 3 text contents, got %d", len(textContents))
+	if !cmdCalled {
+		t.Error("command handler should be called")
 	}
-	if len(cardActions) != 2 {
-		t.Errorf("expected 2 card actions, got %d", len(cardActions))
+}
+
+// ============================================================================
+// ParseCommand tests
+// ============================================================================
+
+func TestParseCommand_New(t *testing.T) {
+	cmd := ParseCommand("/new 测试会话")
+	if cmd.Type != CmdNew {
+		t.Errorf("expected CmdNew, got %s", cmd.Type)
+	}
+	if cmd.Args != "测试会话" {
+		t.Errorf("expected '测试会话', got %q", cmd.Args)
+	}
+	if !cmd.IsCommand {
+		t.Error("expected IsCommand=true")
+	}
+}
+
+func TestParseCommand_NewNoArgs(t *testing.T) {
+	cmd := ParseCommand("/new")
+	if cmd.Type != CmdNew {
+		t.Errorf("expected CmdNew, got %s", cmd.Type)
+	}
+	if cmd.Args != "" {
+		t.Errorf("expected empty args, got %q", cmd.Args)
+	}
+}
+
+func TestParseCommand_List(t *testing.T) {
+	cmd := ParseCommand("/list")
+	if cmd.Type != CmdList {
+		t.Errorf("expected CmdList, got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_Switch(t *testing.T) {
+	cmd := ParseCommand("/switch sess-abcdef1234567890")
+	if cmd.Type != CmdSwitch {
+		t.Errorf("expected CmdSwitch, got %s", cmd.Type)
+	}
+	if cmd.Args != "sess-abcdef1234567890" {
+		t.Errorf("expected sess ID, got %q", cmd.Args)
+	}
+}
+
+func TestParseCommand_Delete(t *testing.T) {
+	cmd := ParseCommand("/delete sess-xyz")
+	if cmd.Type != CmdDelete {
+		t.Errorf("expected CmdDelete, got %s", cmd.Type)
+	}
+	if cmd.Args != "sess-xyz" {
+		t.Errorf("expected sess-xyz, got %q", cmd.Args)
+	}
+}
+
+func TestParseCommand_Status(t *testing.T) {
+	cmd := ParseCommand("/status")
+	if cmd.Type != CmdStatus {
+		t.Errorf("expected CmdStatus, got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_Help(t *testing.T) {
+	cmd := ParseCommand("/help")
+	if cmd.Type != CmdHelp {
+		t.Errorf("expected CmdHelp, got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_History(t *testing.T) {
+	cmd := ParseCommand("/history")
+	if cmd.Type != CmdHistory {
+		t.Errorf("expected CmdHistory, got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_Unknown(t *testing.T) {
+	cmd := ParseCommand("/foobar arg1")
+	if cmd.Type != CmdUnknown {
+		t.Errorf("expected CmdUnknown, got %s", cmd.Type)
+	}
+	if !cmd.IsCommand {
+		t.Error("unknown commands should still be IsCommand=true")
+	}
+}
+
+func TestParseCommand_NotACommand(t *testing.T) {
+	cmd := ParseCommand("你好，帮我写代码")
+	if cmd.IsCommand {
+		t.Error("plain text should not be a command")
+	}
+	if cmd.RawText != "你好，帮我写代码" {
+		t.Errorf("expected raw text preserved, got %q", cmd.RawText)
+	}
+}
+
+func TestParseCommand_WhitespacePrefix(t *testing.T) {
+	cmd := ParseCommand("  /list  ")
+	if !cmd.IsCommand {
+		t.Error("trimmed /list should be a command")
+	}
+	if cmd.Type != CmdList {
+		t.Errorf("expected CmdList, got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_CaseInsensitive(t *testing.T) {
+	cmd := ParseCommand("/LiSt")
+	if cmd.Type != CmdList {
+		t.Errorf("expected CmdList (case-insensitive), got %s", cmd.Type)
+	}
+}
+
+func TestParseCommand_ArgsWithSpaces(t *testing.T) {
+	cmd := ParseCommand("/new My New Session Name")
+	if cmd.Type != CmdNew {
+		t.Errorf("expected CmdNew, got %s", cmd.Type)
+	}
+	if cmd.Args != "My New Session Name" {
+		t.Errorf("expected full args, got %q", cmd.Args)
 	}
 }
 
@@ -484,7 +592,6 @@ func TestParseWSCardAction_FormatB(t *testing.T) {
 }
 
 func TestParseWSCardAction_FormatB_UserIDPrecedence(t *testing.T) {
-	// When both user_id and open_id are present, user_id takes precedence.
 	payload := []byte(`{
 		"operator": {
 			"user_id": "uid-primary",
@@ -536,396 +643,57 @@ func TestParseWSCardAction_EmptyActionValue(t *testing.T) {
 	if cb.Action != "" {
 		t.Errorf("expected empty action, got %s", cb.Action)
 	}
-}
-
-// ============================================================================
-// URL verification on WS (should be ignored)
-// ============================================================================
-
-func TestEventDispatcher_URLVerification(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	handlerCalled := false
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		handlerCalled = true
-		return "", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send a url_verification event on WS (rare but handled).
-	source.send(WSEvent{
-		Type: EventURLVerification,
-		Data: json.RawMessage(`{"challenge":"test123"}`),
-	})
-
-	time.Sleep(50 * time.Millisecond)
-
-	if handlerCalled {
-		t.Error("text handler should not be called for url_verification on WS")
+	if cb.UserID != "u1" {
+		t.Errorf("expected u1, got %s", cb.UserID)
 	}
 }
 
 // ============================================================================
-// Reply text forwarding
+// SetHandlers registration test
 // ============================================================================
 
-func TestEventDispatcher_ReplyTextReturned(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
+func TestNewEventDispatcher_RegistersHandlers(t *testing.T) {
+	client := NewWSClient("app-id", "")
+	dispatcher := NewEventDispatcher(client)
 
 	var mu sync.Mutex
-	var gotReply string
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		return "这是自动回复: " + content, nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildTextMessageEvent("user-001", "chat-abc", "测试消息"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	// The reply is logged but not sent via WS in Phase 1.
-	// Verify handler was called by checking side effect.
-	mu.Lock()
-	_ = gotReply
-	mu.Unlock()
-	// Test passes if no panic — reply is logged (Phase 2 will send via API).
-}
-
-// ============================================================================
-// Command dispatch tests
-// ============================================================================
-
-func buildCommandEvent(userID, chatID, text string) WSEvent {
-	payload, _ := json.Marshal(map[string]interface{}{
-		"sender": map[string]interface{}{
-			"open_id": userID,
-		},
-		"message": map[string]interface{}{
-			"message_id":  "msg-cmd-001",
-			"chat_id":     chatID,
-			"content":     `{"text":"` + text + `"}`,
-			"create_time": "2026-05-04T22:00:00Z",
-		},
-	})
-	return WSEvent{
-		Type: EventMessageReceived,
-		Data: json.RawMessage(payload),
-	}
-}
-
-func TestEventDispatcher_CommandNew(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var (
-		mu         sync.Mutex
-		gotCmdType CommandType
-		gotArgs    string
-		gotUserID  string
-	)
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCmdType = cmd.Type
-		gotArgs = cmd.Args
-		gotUserID = userID
-		return "session created: " + cmd.Args, nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-001", "chat-abc", "/new 测试会话"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCmdType != CmdNew {
-		t.Errorf("expected CmdNew, got %s", gotCmdType)
-	}
-	if gotArgs != "测试会话" {
-		t.Errorf("expected '测试会话', got %q", gotArgs)
-	}
-	if gotUserID != "user-001" {
-		t.Errorf("expected user-001, got %s", gotUserID)
-	}
-}
-
-func TestEventDispatcher_CommandList(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotCmdType CommandType
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCmdType = cmd.Type
-		return "3 sessions", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-002", "chat-xyz", "/list"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCmdType != CmdList {
-		t.Errorf("expected CmdList, got %s", gotCmdType)
-	}
-}
-
-func TestEventDispatcher_CommandSwitch(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotArgs string
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotArgs = cmd.Args
-		return "switched to " + cmd.Args, nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-003", "chat-abc", "/switch sess-abcdef"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotArgs != "sess-abcdef" {
-		t.Errorf("expected 'sess-abcdef', got %q", gotArgs)
-	}
-}
-
-func TestEventDispatcher_CommandDelete(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotCmdType CommandType
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCmdType = cmd.Type
-		return "deleted", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-004", "chat-abc", "/delete sess-xyz"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCmdType != CmdDelete {
-		t.Errorf("expected CmdDelete, got %s", gotCmdType)
-	}
-}
-
-func TestEventDispatcher_CommandHelp(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	handlerCalled := false
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		handlerCalled = true
-		return "/new /list /switch /delete /status /help", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-001", "chat-abc", "/help"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	if !handlerCalled {
-		t.Error("command handler should be called for /help")
-	}
-}
-
-func TestEventDispatcher_CommandStatus(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotCmdType CommandType
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCmdType = cmd.Type
-		return "current session: abcdef", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-005", "chat-abc", "/status"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCmdType != CmdStatus {
-		t.Errorf("expected CmdStatus, got %s", gotCmdType)
-	}
-}
-
-func TestEventDispatcher_CommandUnknown(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotCmdType CommandType
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotCmdType = cmd.Type
-		return "unknown command", nil
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-001", "chat-abc", "/foobar"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotCmdType != CmdUnknown {
-		t.Errorf("expected CmdUnknown, got %s", gotCmdType)
-	}
-}
-
-func TestEventDispatcher_CommandFallsThroughToTextWhenNoHandler(t *testing.T) {
-	// When no CommandHandler is set, commands should go to TextMessageHandler.
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
-	var gotContent string
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		gotContent = content
-		return "", nil
-	})
-	// Intentionally do NOT set OnCommand.
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send a command — should fall through to text handler.
-	source.send(buildCommandEvent("user-001", "chat-abc", "/new my session"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	mu.Lock()
-	defer mu.Unlock()
-	if gotContent != "/new my session" {
-		t.Errorf("expected '/new my session', got %q", gotContent)
-	}
-}
-
-func TestEventDispatcher_CommandError(t *testing.T) {
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	handlerCalled := false
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
-		handlerCalled = true
-		return "", errors.New("session limit exceeded")
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	source.send(buildCommandEvent("user-001", "chat-abc", "/new too-many"))
-
-	time.Sleep(50 * time.Millisecond)
-
-	if !handlerCalled {
-		t.Error("command handler should be called even when it returns error")
-	}
-}
-
-func TestEventDispatcher_CommandDoesNotStealFromText(t *testing.T) {
-	// Non-command text should still go to TextMessageHandler even when CommandHandler is set.
-	source := newMockEventSource()
-	dispatcher := NewEventDispatcher(source)
-
-	var mu sync.Mutex
+	messageCalled := false
+	cardCalled := false
 	cmdCalled := false
-	textCalled := false
-	dispatcher.OnCommand(func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (string, error) {
+
+	dispatcher.OnTextMessage(func(ctx context.Context, userID, content, sessionID string) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		messageCalled = true
+		return "", nil
+	})
+	dispatcher.OnCardAction(func(ctx context.Context, cb *FeishuCardCallback) error {
+		mu.Lock()
+		defer mu.Unlock()
+		cardCalled = true
+		return nil
+	})
+	dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		cmdCalled = true
 		return "", nil
 	})
-	dispatcher.OnTextMessage(func(ctx context.Context, userID, chatID, content string) (string, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		textCalled = true
-		return "", nil
-	})
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	go dispatcher.Start(ctx)
-
-	// Send a regular chat message (no / prefix).
-	source.send(buildTextMessageEvent("user-001", "chat-abc", "你好，帮我写一段代码"))
-
-	time.Sleep(50 * time.Millisecond)
+	// Verify the WSClient callbacks are wired by invoking them.
+	client.onMessage(context.Background(), "u1", "hello", "")
+	client.onCardAction(context.Background(), &FeishuCardCallback{UserID: "u1", Action: ActionListSessions})
+	client.onCommand(context.Background(), "u1", "/status", "")
 
 	mu.Lock()
 	defer mu.Unlock()
-	if cmdCalled {
-		t.Error("command handler should not be called for non-command text")
+	if !messageCalled {
+		t.Error("onMessage should be wired to dispatcher")
 	}
-	if !textCalled {
-		t.Error("text handler should be called for non-command text")
+	if !cardCalled {
+		t.Error("onCardAction should be wired to dispatcher")
+	}
+	if !cmdCalled {
+		t.Error("onCommand should be wired to dispatcher")
 	}
 }

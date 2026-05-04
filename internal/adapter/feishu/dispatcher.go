@@ -1,19 +1,22 @@
 // Package feishu — Event dispatcher for WebSocket events.
 //
-// The dispatcher reads events from a WebSocket EventSource (@Li's wsclient.go)
-// and routes them to the appropriate handlers:
+// The dispatcher wraps WSClient (@Li's WebSocket connection manager) and
+// bridges it with the server's business logic. It registers typed handler
+// callbacks and routes events:
 //
 //	im.message.receive_v1 → text message handler → sendMessage pipeline
-//	card.action.trigger   → card action handler   → existing callback handler
+//	/command text          → command handler       → session CRUD operations
+//	card.action.trigger    → card action handler   → existing callback handler
 //
-// This bridges the WebSocket transport layer with the business logic layer,
-// enabling both card and command interaction modes over the long connection.
+// This enables both card and command interaction modes over the WebSocket
+// long connection, without needing a public HTTP callback URL.
 //
 // Architecture:
 //
 //	Feishu WS → WSClient (@Li) → EventDispatcher (this file)
-//	                                ├─ text message → server.sendMessage
-//	                                └─ card action  → server.dispatchCardAction
+//	                                ├─ onMessage  → server.sendMessage
+//	                                ├─ onCommand  → server.handleCommand
+//	                                └─ onCardAction → server.dispatchCardAction
 package feishu
 
 import (
@@ -21,17 +24,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 )
-
-// ============================================================================
-// Event source interface
-// ============================================================================
-
-// EventSource is a source of WebSocket events. WSClient implements this.
-// The dispatcher reads from Events() and routes each event to the correct handler.
-type EventSource interface {
-	Events() <-chan WSEvent
-}
 
 // ============================================================================
 // Event handler interfaces
@@ -40,13 +34,12 @@ type EventSource interface {
 // TextMessageHandler handles incoming text messages from Feishu users.
 // Called for each im.message.receive_v1 event with the parsed message data.
 //
-//	userID  — Feishu user's open_id or user_id
-//	chatID  — conversation identifier
-//	content — extracted plain text content
+//	userID    — Feishu user's open_id or user_id
+//	content   — extracted plain text content
+//	sessionID — reserved for future use (phase 2: extract session from chat)
 //
 // Returns reply text to send back to the user, or an error.
-// When an error is returned, the dispatcher logs it and continues processing events.
-type TextMessageHandler func(ctx context.Context, userID, chatID, content string) (reply string, err error)
+type TextMessageHandler func(ctx context.Context, userID, content, sessionID string) (reply string, err error)
 
 // CardActionHandler handles card.action.trigger events from Feishu WebSocket.
 // Called with the parsed FeishuCardCallback extracted from the WS event.
@@ -55,140 +48,167 @@ type TextMessageHandler func(ctx context.Context, userID, chatID, content string
 type CardActionHandler func(ctx context.Context, cb *FeishuCardCallback) error
 
 // CommandHandler handles text commands (messages starting with /).
-// Called when a text message is parsed as a command (e.g. /new, /list).
-// The ParsedCommand contains the command type and arguments.
+// Called when a text message starts with "/".
 //
 //	userID — Feishu user's open_id or user_id
-//	chatID — conversation identifier
-//	cmd    — parsed command with type and args
+//	cmd    — the full command string including leading "/" (e.g. "/new")
+//	args   — arguments after the command (e.g. "my session name")
 //
 // Returns reply text to send back to the user, or an error.
-// When no CommandHandler is set, commands fall through to TextMessageHandler.
-type CommandHandler func(ctx context.Context, userID, chatID string, cmd ParsedCommand) (reply string, err error)
+type CommandHandler func(ctx context.Context, userID, cmd, args string) (reply string, err error)
+
+// ============================================================================
+// Parsed command types (richer parsing than wsclient's parseCommand)
+// ============================================================================
+
+// CommandType identifies a known text command from the user.
+type CommandType string
+
+const (
+	CmdHelp    CommandType = "help"
+	CmdNew     CommandType = "new"
+	CmdList    CommandType = "list"
+	CmdSwitch  CommandType = "switch"
+	CmdDelete  CommandType = "delete"
+	CmdStatus  CommandType = "status"
+	CmdHistory CommandType = "history"
+	CmdUnknown CommandType = ""
+)
+
+// ParsedCommand is the result of parsing a text command.
+type ParsedCommand struct {
+	Type      CommandType
+	Args      string // remaining text after the command name
+	RawText   string // original full text
+	IsCommand bool   // true if the text started with /
+}
+
+// ParseCommand parses a text message into a command.
+// Supported commands:
+//
+//	/help                  → help
+//	/new [name]            → create a new session
+//	/list                  → list sessions
+//	/switch <session_id>   → switch active session
+//	/delete <session_id>   → delete a session
+//	/status                → show current session
+//	/history               → show session history
+func ParseCommand(text string) ParsedCommand {
+	text = strings.TrimSpace(text)
+	if !strings.HasPrefix(text, "/") {
+		return ParsedCommand{RawText: text, IsCommand: false}
+	}
+
+	parts := strings.SplitN(text, " ", 2)
+	cmd := strings.ToLower(strings.TrimPrefix(parts[0], "/"))
+	args := ""
+	if len(parts) > 1 {
+		args = strings.TrimSpace(parts[1])
+	}
+
+	var cmdType CommandType
+	switch cmd {
+	case "help":
+		cmdType = CmdHelp
+	case "new":
+		cmdType = CmdNew
+	case "list":
+		cmdType = CmdList
+	case "switch":
+		cmdType = CmdSwitch
+	case "delete":
+		cmdType = CmdDelete
+	case "status":
+		cmdType = CmdStatus
+	case "history":
+		cmdType = CmdHistory
+	default:
+		cmdType = CmdUnknown
+	}
+
+	return ParsedCommand{
+		Type:      cmdType,
+		Args:      args,
+		RawText:   text,
+		IsCommand: true,
+	}
+}
 
 // ============================================================================
 // Event dispatcher
 // ============================================================================
 
-// EventDispatcher reads WebSocket events and dispatches them to handlers.
+// EventDispatcher wraps WSClient and routes events to typed handlers.
 //
 // Usage:
 //
 //	dispatcher := NewEventDispatcher(wsClient)
-//	dispatcher.OnCommand(func(ctx, userID, chatID string, cmd ParsedCommand) (string, error) {
-//	    return server.handleCommand(ctx, userID, chatID, cmd)
+//	dispatcher.OnTextMessage(func(ctx, userID, content, sessionID string) (string, error) {
+//	    return server.sendMessageViaWS(ctx, userID, content, sessionID)
+//	})
+//	dispatcher.OnCommand(func(ctx, userID, cmd, args string) (string, error) {
+//	    return server.handleCommand(ctx, userID, ParseCommand(cmd+" "+args))
 //	})
 //	dispatcher.OnCardAction(func(ctx, cb *FeishuCardCallback) error {
 //	    return server.dispatchCardAction(ctx, cb)
 //	})
-//	go dispatcher.Start(ctx) // blocks until ctx cancelled
+//	// WSClient.Start() is called separately by the server.
 type EventDispatcher struct {
-	source      EventSource
+	client      *WSClient
 	textHandler TextMessageHandler
 	cardHandler CardActionHandler
 	cmdHandler  CommandHandler
 }
 
-// NewEventDispatcher creates a new EventDispatcher that reads from source.
-func NewEventDispatcher(source EventSource) *EventDispatcher {
-	return &EventDispatcher{source: source}
+// NewEventDispatcher creates a new EventDispatcher wrapping the given WSClient.
+// It registers internal callbacks on the WSClient that route events to the
+// public handler setters.
+func NewEventDispatcher(client *WSClient) *EventDispatcher {
+	d := &EventDispatcher{client: client}
+	client.SetHandlers(
+		d.handleMessage,
+		d.handleCard,
+		d.handleCommand,
+	)
+	return d
 }
 
-// OnTextMessage sets the handler for text message events.
-// Must be called before Start().
+// OnTextMessage sets the handler for text message events (non-command).
+// Must be called before WSClient.Start().
 func (d *EventDispatcher) OnTextMessage(h TextMessageHandler) {
 	d.textHandler = h
 }
 
 // OnCardAction sets the handler for card action events.
-// Must be called before Start().
+// Must be called before WSClient.Start().
 func (d *EventDispatcher) OnCardAction(h CardActionHandler) {
 	d.cardHandler = h
 }
 
 // OnCommand sets the handler for text command events (messages starting with /).
-// Must be called before Start().
-//
-// When set, text messages starting with "/" are parsed as commands and routed here
-// instead of to the TextMessageHandler. If not set, all text messages (including
-// commands) go to TextMessageHandler for unified handling.
+// When set, commands are routed here instead of to TextMessageHandler.
+// When not set, commands fall through to TextMessageHandler.
+// Must be called before WSClient.Start().
 func (d *EventDispatcher) OnCommand(h CommandHandler) {
 	d.cmdHandler = h
 }
 
-// Start begins the event dispatch loop. Blocks until ctx is cancelled
-// or the event source channel is closed.
-//
-// Each event is dispatched synchronously (no goroutine) to preserve
-// message ordering within a chat.
-func (d *EventDispatcher) Start(ctx context.Context) error {
-	log.Printf("[feishu-dispatcher] starting event loop")
-	for {
-		select {
-		case <-ctx.Done():
-			log.Printf("[feishu-dispatcher] context cancelled, stopping")
-			return ctx.Err()
-		case event, ok := <-d.source.Events():
-			if !ok {
-				log.Printf("[feishu-dispatcher] event source closed")
-				return nil
-			}
-			d.dispatch(ctx, event)
-		}
-	}
-}
+// ============================================================================
+// Internal callbacks (registered with WSClient.SetHandlers)
+// ============================================================================
 
-// dispatch routes an event to the correct handler based on its type.
-func (d *EventDispatcher) dispatch(ctx context.Context, event WSEvent) {
-	switch event.Type {
-	case EventMessageReceived:
-		d.handleTextMessage(ctx, event)
-	case EventCardActionTrigger:
-		d.handleCardAction(ctx, event)
-	case EventURLVerification:
-		// URL verification on WS is rare (usually HTTP).
-		// Log and ignore — the WS connection is already authenticated.
-		log.Printf("[feishu-dispatcher] received url_verification on WS (ignored)")
-	default:
-		log.Printf("[feishu-dispatcher] unknown event type: %s", event.Type)
-	}
-}
-
-// handleTextMessage processes an im.message.receive_v1 event.
-// Routes commands (messages starting with /) to CommandHandler if set,
-// otherwise all messages go to TextMessageHandler.
-func (d *EventDispatcher) handleTextMessage(ctx context.Context, event WSEvent) {
-	msg, err := ParseTextMessage(event.Data)
-	if err != nil {
-		log.Printf("[feishu-dispatcher] parse text message: %v", err)
-		return
-	}
-
-	log.Printf("[feishu-dispatcher] text message from=%s chat=%s content=%s",
-		msg.UserID, msg.ChatID, truncateForLog(msg.Content, 80))
-
-	// Check for command mode: messages starting with / are parsed as commands.
-	// When a CommandHandler is set, commands are routed there instead of
-	// to the TextMessageHandler, enabling separate command vs chat handling.
-	cmd := ParseCommand(msg.Content)
-	if cmd.IsCommand && d.cmdHandler != nil {
-		reply, err := d.cmdHandler(ctx, msg.UserID, msg.ChatID, cmd)
-		if err != nil {
-			log.Printf("[feishu-dispatcher] command handler error: %v", err)
-			return
-		}
-		if reply != "" {
-			log.Printf("[feishu-dispatcher] command handler returned reply (len=%d)", len(reply))
-		}
-		return
-	}
+// handleMessage is the WSClient.onMessage callback.
+// Routes to TextMessageHandler if set.
+func (d *EventDispatcher) handleMessage(ctx context.Context, userID, content, sessionID string) {
+	log.Printf("[feishu-dispatcher] text message from=%s content=%s",
+		userID, truncateForLog(content, 80))
 
 	if d.textHandler == nil {
 		log.Printf("[feishu-dispatcher] no text message handler set, ignoring")
 		return
 	}
 
-	reply, err := d.textHandler(ctx, msg.UserID, msg.ChatID, msg.Content)
+	reply, err := d.textHandler(ctx, userID, content, sessionID)
 	if err != nil {
 		log.Printf("[feishu-dispatcher] text handler error: %v", err)
 		return
@@ -200,14 +220,9 @@ func (d *EventDispatcher) handleTextMessage(ctx context.Context, event WSEvent) 
 	}
 }
 
-// handleCardAction processes a card.action.trigger event.
-func (d *EventDispatcher) handleCardAction(ctx context.Context, event WSEvent) {
-	cb, err := parseWSCardAction(event.Data)
-	if err != nil {
-		log.Printf("[feishu-dispatcher] parse card action: %v", err)
-		return
-	}
-
+// handleCard is the WSClient.onCardAction callback.
+// Routes to CardActionHandler if set.
+func (d *EventDispatcher) handleCard(ctx context.Context, cb *FeishuCardCallback) {
 	log.Printf("[feishu-dispatcher] card action user=%s action=%s session=%s",
 		cb.UserID, cb.Action, cb.Value.SessionID)
 
@@ -221,8 +236,43 @@ func (d *EventDispatcher) handleCardAction(ctx context.Context, event WSEvent) {
 	}
 }
 
+// handleCommand is the WSClient.onCommand callback.
+// Routes to CommandHandler if set, otherwise falls through to TextMessageHandler.
+func (d *EventDispatcher) handleCommand(ctx context.Context, userID, cmd, args string) {
+	log.Printf("[feishu-dispatcher] command from=%s cmd=%s args=%s", userID, cmd, args)
+
+	if d.cmdHandler != nil {
+		reply, err := d.cmdHandler(ctx, userID, cmd, args)
+		if err != nil {
+			log.Printf("[feishu-dispatcher] command handler error: %v", err)
+			return
+		}
+		if reply != "" {
+			log.Printf("[feishu-dispatcher] command handler returned reply (len=%d)", len(reply))
+		}
+		return
+	}
+
+	// No CommandHandler set — fall through to TextMessageHandler.
+	if d.textHandler != nil {
+		// Reconstruct the full text for the text handler.
+		fullText := cmd
+		if args != "" {
+			fullText += " " + args
+		}
+		reply, err := d.textHandler(ctx, userID, fullText, "")
+		if err != nil {
+			log.Printf("[feishu-dispatcher] text handler error (cmd fallback): %v", err)
+			return
+		}
+		if reply != "" {
+			log.Printf("[feishu-dispatcher] text handler returned reply (len=%d)", len(reply))
+		}
+	}
+}
+
 // ============================================================================
-// WebSocket card action parsing
+// WebSocket card action parsing (used if WS events need special parsing)
 // ============================================================================
 
 // parseWSCardAction parses a card.action.trigger event from WebSocket event Data.
@@ -241,10 +291,7 @@ func parseWSCardAction(data json.RawMessage) (*FeishuCardCallback, error) {
 	// Attempt 1: same format as HTTP callback body.
 	// If ParseCardCallback succeeds and has a UserID, return it.
 	// Action may be empty (valid no-op callback) or non-empty.
-	// If UserID is missing, we fall through to Format B (WS nested).
-	// This handles the case where Format B data has a nested action value
-	// that ParseCardCallback partially parses (extracts action from value JSON)
-	// but misses the operator-level user_id.
+	// If UserID is missing, fall through to Format B (WS nested).
 	cb, err := ParseCardCallback(data)
 	if err == nil && cb.UserID != "" {
 		return cb, nil

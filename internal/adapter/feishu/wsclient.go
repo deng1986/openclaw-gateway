@@ -1,9 +1,11 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"sync"
@@ -240,11 +242,39 @@ func (c *WSClient) handleCardAction(event json.RawMessage) {
 }
 
 // getAccessToken obtains a tenant access token from Feishu API.
-// Requires App ID + App Secret.
+// Called on initial WS connection.
 func (c *WSClient) getAccessToken() (string, error) {
-	// Phase 2: implement real Feishu token API call.
-	// POST https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal
-	// Body: {"app_id":"...","app_secret":"..."}
-	// Returns: {"tenant_access_token":"..."}
-	return "", fmt.Errorf("access token not implemented (need App Secret)")
+	body, _ := json.Marshal(map[string]string{
+		"app_id":     c.appID,
+		"app_secret": c.appSecret,
+	})
+
+	resp, err := http.Post(
+		"https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+		"application/json",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return "", fmt.Errorf("token request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+
+	var result struct {
+		Code              int    `json:"code"`
+		Msg               string `json:"msg"`
+		TenantAccessToken string `json:"tenant_access_token"`
+		Expire            int    `json:"expire"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("token response parse: %w", err)
+	}
+
+	if result.Code != 0 {
+		return "", fmt.Errorf("token error: code=%d msg=%s", result.Code, result.Msg)
+	}
+
+	log.Printf("[feishu-ws] access token obtained, expires in %ds", result.Expire)
+	return result.TenantAccessToken, nil
 }

@@ -13,7 +13,7 @@ services:
       POSTGRES_PASSWORD: gateway
       POSTGRES_DB: gateway
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./migrations:/docker-entrypoint-initdb.d
@@ -27,7 +27,7 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "6380:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -56,8 +56,8 @@ services:
   gateway:
     build: .
     ports:
-      - "8080:8080"  # API
-      - "8180:8180"  # Debug/metrics (isolated router)
+      - "8181:8080"  # API
+      - "9191:8180"  # Debug/metrics (isolated router)
     environment:
       GATEWAY_PORT: "8080"
       # Point to Toxiproxy proxies so fault injection works.

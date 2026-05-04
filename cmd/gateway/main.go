@@ -25,6 +25,7 @@ import (
 
 	"gateway/internal/config"
 	"gateway/internal/health"
+	"gateway/internal/middleware"
 	"gateway/internal/router"
 	"gateway/internal/session"
 	"gateway/internal/storage"
@@ -102,7 +103,7 @@ func main() {
 
 	apiSrv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", cfg.Port),
-		Handler: apiMux,
+		Handler: middleware.StructuredLogger(apiMux),
 	}
 
 	// --- Debug/metrics server (P0: isolated router) ---

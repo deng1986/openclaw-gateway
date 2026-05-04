@@ -14,8 +14,11 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Feishu WS event subscription endpoint.
-const wsEventURL = "wss://open.feishu.cn/open-apis/event/v1/ws"
+// Feishu WS event subscription endpoints.
+const (
+	wsEventURL   = "wss://open.feishu.cn/open-apis/event/v1/ws"
+	wsURLRESTAPI = "https://open.feishu.cn/open-apis/event/v1/ws/url"
+)
 
 // WSClient connects to Feishu via WebSocket for real-time events.
 // This avoids the need for a public callback URL — Gateway initiates
@@ -26,15 +29,15 @@ type WSClient struct {
 	appID     string
 	appSecret string
 
-	mu       sync.Mutex
-	conn     *websocket.Conn
-	running  bool
-	stopCh   chan struct{}
+	mu      sync.Mutex
+	conn    *websocket.Conn
+	running bool
+	stopCh  chan struct{}
 
 	// Handlers
-	onMessage     func(ctx context.Context, userID, content, sessionID string)
-	onCardAction  func(ctx context.Context, cb *FeishuCardCallback)
-	onCommand     func(ctx context.Context, userID, cmd, args string)
+	onMessage    func(ctx context.Context, userID, content, sessionID string)
+	onCardAction func(ctx context.Context, cb *FeishuCardCallback)
+	onCommand    func(ctx context.Context, userID, cmd, args string)
 }
 
 // NewWSClient creates a WebSocket client for Feishu event subscription.
@@ -60,6 +63,11 @@ func (c *WSClient) SetHandlers(
 
 // Start connects to Feishu WS and begins event processing.
 // Blocks until Stop() is called or connection fails.
+//
+// Connection flow:
+//  1. POST /auth/v3/tenant_access_token/internal → tenant_access_token
+//  2. POST /event/v1/ws/url → dynamic WebSocket URL
+//  3. Dial the dynamic URL → read event loop
 func (c *WSClient) Start() error {
 	c.mu.Lock()
 	if c.running {
@@ -75,13 +83,15 @@ func (c *WSClient) Start() error {
 		c.mu.Unlock()
 	}()
 
-	header := http.Header{}
+	// Step 1: get tenant_access_token.
+	var authHeader http.Header
 	if c.appSecret != "" {
 		token, err := c.getAccessToken()
 		if err != nil {
 			return fmt.Errorf("get access token: %w", err)
 		}
-		header.Set("Authorization", "Bearer "+token)
+		authHeader = http.Header{}
+		authHeader.Set("Authorization", "Bearer "+token)
 	}
 
 	dialer := websocket.DefaultDialer
@@ -93,7 +103,21 @@ func (c *WSClient) Start() error {
 		default:
 		}
 
-		conn, _, err := dialer.Dial(wsEventURL, header)
+		// Step 2: get the dynamic WebSocket URL from Feishu REST API.
+		wsURL, err := c.getWSUrl(authHeader)
+		if err != nil {
+			log.Printf("[feishu-ws] get WS URL failed: %v, retrying in 5s...", err)
+			select {
+			case <-c.stopCh:
+				return nil
+			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+
+		// Step 3: dial the dynamic URL (auth is embedded in URL params).
+		log.Printf("[feishu-ws] dialing: %s", wsURL)
+		conn, _, err := dialer.Dial(wsURL, nil)
 		if err != nil {
 			log.Printf("[feishu-ws] connect failed: %v, retrying in 5s...", err)
 			select {
@@ -149,7 +173,7 @@ func (c *WSClient) readLoop(conn *websocket.Conn) {
 
 // dispatch routes a raw event to the appropriate handler.
 func (c *WSClient) dispatch(raw json.RawMessage) {
-	// First, try to parse as a general Feishu event envelope.
+	// Parse as a general Feishu event envelope.
 	var envelope struct {
 		Type  string          `json:"type"`
 		Event json.RawMessage `json:"event"`
@@ -161,11 +185,9 @@ func (c *WSClient) dispatch(raw json.RawMessage) {
 
 	switch envelope.Type {
 	case "url_verification":
-		// Handle URL verification challenge (same as HTTP callback path).
 		log.Println("[feishu-ws] url verification received via WS")
 
 	case "event":
-		// Inner event: could be message or card action.
 		var inner struct {
 			Type string `json:"type"`
 		}
@@ -238,12 +260,10 @@ func (c *WSClient) handleTextMessage(event json.RawMessage) {
 }
 
 // parseCommand extracts a command from user text.
-// Commands: /session new <name>, /session list, /session switch <id>, /session delete <id>
 func parseCommand(text string) (cmd string, args string) {
 	if len(text) == 0 || text[0] != '/' {
 		return "", ""
 	}
-	// Split on first space to get command and args
 	for i := 1; i < len(text); i++ {
 		if text[i] == ' ' {
 			return text[:i], text[i+1:]
@@ -269,7 +289,6 @@ func (c *WSClient) handleCardAction(event json.RawMessage) {
 }
 
 // getAccessToken obtains a tenant access token from Feishu API.
-// Called on initial WS connection.
 func (c *WSClient) getAccessToken() (string, error) {
 	body, _ := json.Marshal(map[string]string{
 		"app_id":     c.appID,
@@ -304,4 +323,47 @@ func (c *WSClient) getAccessToken() (string, error) {
 
 	log.Printf("[feishu-ws] access token obtained, expires in %ds", result.Expire)
 	return result.TenantAccessToken, nil
+}
+
+// getWSUrl obtains the dynamic WebSocket URL from Feishu REST API.
+//
+//	POST /open-apis/event/v1/ws/url
+//	Authorization: Bearer <tenant_access_token>
+//
+//	Response: {"code":0, "data":{"url":"wss://..."}}
+func (c *WSClient) getWSUrl(authHeader http.Header) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, wsURLRESTAPI, nil)
+	if err != nil {
+		return "", fmt.Errorf("create WS URL request: %w", err)
+	}
+	req.Header = authHeader
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("WS URL request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+
+	var result struct {
+		Code int    `json:"code"`
+		Msg  string `json:"msg"`
+		Data struct {
+			URL string `json:"url"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", fmt.Errorf("parse WS URL response: %w", err)
+	}
+
+	if result.Code != 0 {
+		return "", fmt.Errorf("WS URL error: code=%d msg=%s", result.Code, result.Msg)
+	}
+
+	if result.Data.URL == "" {
+		return "", fmt.Errorf("WS URL response empty")
+	}
+
+	return result.Data.URL, nil
 }

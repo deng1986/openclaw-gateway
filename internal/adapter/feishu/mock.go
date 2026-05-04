@@ -65,6 +65,12 @@ func (m *MockAdapter) HandleCardAction(w http.ResponseWriter, r *http.Request, o
 		return
 	}
 
+	// Handle url_verification event.
+	if eventType := detectEventType(body); eventType == "url_verification" {
+		handleURLVerification(w, body)
+		return
+	}
+
 	cb, err := ParseCardCallback(body)
 	if err != nil {
 		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)

@@ -315,6 +315,72 @@ func TestMockAdapter_HandleCardAction_Error(t *testing.T) {
 // Card action value marshaling tests
 // ============================================================================
 
+// ---- URL verification tests ----
+
+func TestHandleURLVerification(t *testing.T) {
+	// Simulate Feishu callback URL verification challenge.
+	payload := []byte(`{"type":"url_verification","challenge":"abc123xyz","token":"verify-token"}`)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/feishu/callback",
+		ioutil.NopCloser(bytes.NewReader(payload)))
+	req.ContentLength = int64(len(payload))
+	w := httptest.NewRecorder()
+
+	m := NewMock()
+	// HandleCardAction should detect url_verification and respond with challenge.
+	m.HandleCardAction(w, req, func(ctx context.Context, cb *FeishuCardCallback) (*CardResponse, error) {
+		t.Error("onAction should not be called for url_verification")
+		return nil, nil
+	})
+
+	if w.Code != http.StatusOK {
+		t.Errorf("expected 200 for url_verification, got %d", w.Code)
+	}
+
+	var resp struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("invalid JSON response: %v", err)
+	}
+	if resp.Challenge != "abc123xyz" {
+		t.Errorf("expected challenge 'abc123xyz', got %q", resp.Challenge)
+	}
+}
+
+func TestHandleURLVerification_EmptyBody(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "/api/feishu/callback", nil)
+	w := httptest.NewRecorder()
+
+	m := NewMock()
+	m.HandleCardAction(w, req, func(ctx context.Context, cb *FeishuCardCallback) (*CardResponse, error) {
+		return nil, nil
+	})
+
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for empty body, got %d", w.Code)
+	}
+}
+
+func TestDetectEventType(t *testing.T) {
+	tests := []struct {
+		body     string
+		expected string
+	}{
+		{`{"type":"url_verification","challenge":"x"}`, "url_verification"},
+		{`{"type":"card.action.trigger","action":{}}`, "card.action.trigger"},
+		{`{}`, ""},
+		{`not json`, ""},
+		{``, ""},
+	}
+	for _, tc := range tests {
+		got := detectEventType([]byte(tc.body))
+		if got != tc.expected {
+			t.Errorf("detectEventType(%s) = %q, want %q", tc.body, got, tc.expected)
+		}
+	}
+}
+
 func TestMustMarshalActionValue_Roundtrip(t *testing.T) {
 	v := CardActionValue{
 		Action:    ActionSwitchSession,

@@ -181,6 +181,13 @@ func (a *FeishuAdapter) HandleCardAction(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
+	// Check for url_verification event (Feishu callback URL setup).
+	// Must respond before parsing as card action.
+	if eventType := detectEventType(body); eventType == "url_verification" {
+		handleURLVerification(w, body)
+		return
+	}
+
 	cb, err := ParseCardCallback(body)
 	if err != nil {
 		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)

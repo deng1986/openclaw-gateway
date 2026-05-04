@@ -17,7 +17,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"sync"
@@ -130,34 +130,30 @@ func (a *FeishuAdapter) cleanupLoop() {
 // SendMessage sends a text reply via Feishu.
 // Phase 1: placeholder. Logs the intent for debugging; real Feishu API in Phase 2.
 func (a *FeishuAdapter) SendMessage(ctx context.Context, userID, content string) error {
-	fmt.Printf("[feishu] SendMessage: user=%s content=%s\n", userID, truncateForLog(content, 100))
+	log.Printf("[feishu] SendMessage to=%s content=%s", userID, truncateForLog(content, 100))
 	return nil
 }
 
-// truncateForLog limits a string for log output.
+// truncateForLog limits content length for log output (rune-safe, CJK aware).
 func truncateForLog(s string, max int) string {
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max] + "..."
+	return string(runes[:max]) + "..."
 }
 
 // SendCard sends an interactive card to a user.
 // Phase 1: placeholder. Real implementation calls Feishu message API with msg_type=interactive.
 func (a *FeishuAdapter) SendCard(ctx context.Context, userID string, card json.RawMessage) (string, error) {
-	_ = ctx
-	_ = userID
-	_ = card
-	return "mock-card-id", nil
+	log.Printf("[feishu] SendCard to=%s len=%d", userID, len(card))
+	return "feishu-card-" + userID, nil
 }
 
 // UpdateCard updates an existing card.
 // Phase 1: placeholder. Real implementation calls Feishu card update API.
 func (a *FeishuAdapter) UpdateCard(ctx context.Context, cardID string, card json.RawMessage, mode string) error {
-	_ = ctx
-	_ = cardID
-	_ = card
-	_ = mode
+	log.Printf("[feishu] UpdateCard id=%s mode=%s len=%d", cardID, mode, len(card))
 	return nil
 }
 

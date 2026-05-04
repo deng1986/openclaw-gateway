@@ -323,11 +323,17 @@ func TestMustMarshalActionValue_Roundtrip(t *testing.T) {
 	}
 	encoded := mustMarshalActionValue(v)
 
-	// Verify roundtrip: encode → embed in callback → parse.
-	payload := []byte(`{"user_id":"user-456","action":{"value":"` + encoded + `"}}`)
+	// Properly escape the encoded value as a JSON string before embedding.
+	escapedValue, err := json.Marshal(encoded)
+	if err != nil {
+		t.Fatalf("marshal encoded value: %v", err)
+	}
+
+	// Build payload with properly escaped action value (no raw string interpolation).
+	payload := []byte(`{"user_id":"user-456","action":{"value":` + string(escapedValue) + `}}`)
 	cb, err := ParseCardCallback(payload)
 	if err != nil {
-		t.Fatalf("roundtrip parse error: %v", err)
+		t.Fatalf("roundtrip parse error: %v (payload: %s)", err, string(payload))
 	}
 	if cb.Action != ActionSwitchSession {
 		t.Errorf("roundtrip: expected switch_session, got %s", cb.Action)

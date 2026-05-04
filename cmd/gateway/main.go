@@ -42,6 +42,7 @@ type server struct {
 	routeStore   *storage.RouteStoreImpl
 	instancePool *storage.StaticInstancePool
 	router       *router.Router
+	adapter      feishu.IMAdapter
 }
 
 func main() {
@@ -79,6 +80,7 @@ func main() {
 		routeStore:   routeStore,
 		instancePool: instancePool,
 		router:       gw,
+		adapter:      feishu.New(fmt.Sprintf("http://localhost:%d", cfg.Port)),
 	}
 
 	healthHandler := health.NewHandler(pgStore, redisStore, instancePool)
@@ -437,45 +439,28 @@ func parseInstances(raw string) []string {
 // ---- Feishu card callback handler ----
 
 // handleFeishuCallback processes card.action.trigger callbacks from Feishu.
-// It dispatches to the appropriate business logic based on the action type.
+// Delegates to IMAdapter.HandleCardAction for the synchronous ACK + async pattern,
+// keeping the handler platform-agnostic (P1 fix).
 func (s *server) handleFeishuCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	body, err := readBody(r)
-	if err != nil {
-		http.Error(w, `{"msg":"bad request"}`, http.StatusBadRequest)
-		return
-	}
-
-	cb, err := feishu.ParseCardCallback(body)
-	if err != nil {
-		http.Error(w, `{"msg":"invalid callback"}`, http.StatusBadRequest)
-		return
-	}
-
-	// Synchronous ACK (must complete within 3s Feishu timeout).
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]string{"toast": "已收到"})
-
-	// Asynchronous processing.
-	go s.processCardAction(cb)
+	s.adapter.HandleCardAction(w, r, func(ctx context.Context, cb *feishu.FeishuCardCallback) (*feishu.CardResponse, error) {
+		return s.dispatchCardAction(ctx, cb)
+	})
 }
 
-// processCardAction handles the business logic for a card action asynchronously.
-// This runs after the 3s Feishu ACK, so OpenClaw latencies are not constrained.
-func (s *server) processCardAction(cb *feishu.FeishuCardCallback) {
-	ctx := context.Background()
-
-	switch string(cb.Action) {
-	case string(feishu.ActionListSessions):
+// dispatchCardAction executes the business logic for a card action.
+// Returns a CardResponse so the adapter can send/update the card (P0 fix).
+func (s *server) dispatchCardAction(ctx context.Context, cb *feishu.FeishuCardCallback) (*feishu.CardResponse, error) {
+	switch cb.Action {
+	case feishu.ActionListSessions:
 		sessions, err := s.pgStore.ListSessions(ctx, cb.UserID)
 		if err != nil {
 			log.Printf("list sessions: %v", err)
-			return
+			return nil, err
 		}
 		var items []feishu.SessionCardItem
 		for _, sess := range sessions {
@@ -489,9 +474,12 @@ func (s *server) processCardAction(cb *feishu.FeishuCardCallback) {
 				Status:    "active",
 			})
 		}
-		_ = feishu.BuildSessionListCard(cb.UserID, items)
+		return &feishu.CardResponse{
+			Card:       feishu.BuildSessionListCard(cb.UserID, items),
+			UpdateMode: "replace",
+		}, nil
 
-	case string(feishu.ActionNewSession):
+	case feishu.ActionNewSession:
 		sess := &session.Session{
 			UserID: cb.UserID,
 			Name:   cb.Value.SessionID,
@@ -501,51 +489,61 @@ func (s *server) processCardAction(cb *feishu.FeishuCardCallback) {
 		}
 		if err := s.pgStore.CreateSession(ctx, sess); err != nil {
 			log.Printf("create session via card: %v", err)
-			return
+			return nil, err
 		}
-		_ = feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
-			ID:        sess.ID,
-			Name:      sess.Name,
-			CreatedAt: sess.CreatedAt.Format("2006-01-02"),
-			IsActive:  true,
-			Status:    "active",
-		})
+		return &feishu.CardResponse{
+			Card: feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
+				ID:        sess.ID,
+				Name:      sess.Name,
+				CreatedAt: sess.CreatedAt.Format("2006-01-02"),
+				IsActive:  true,
+				Status:    "active",
+			}),
+			UpdateMode: "replace",
+		}, nil
 
-	case string(feishu.ActionSwitchSession):
+	case feishu.ActionSwitchSession:
 		sess, err := s.pgStore.GetSession(ctx, cb.Value.SessionID)
 		if err != nil || sess == nil {
 			log.Printf("switch session not found: %s", cb.Value.SessionID)
-			return
+			return nil, fmt.Errorf("session not found: %s", cb.Value.SessionID)
 		}
 		_, err = s.router.Route(ctx, cb.Value.SessionID)
 		if err != nil {
 			log.Printf("route session %s: %v", cb.Value.SessionID, err)
-			return
+			return nil, fmt.Errorf("no healthy instance available")
 		}
-		_ = feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
-			ID:       cb.Value.SessionID,
-			Name:     sess.Name,
-			IsActive: true,
-			Status:   "active",
-		})
+		return &feishu.CardResponse{
+			Card: feishu.BuildSessionActiveCard(cb.UserID, feishu.SessionCardItem{
+				ID:       cb.Value.SessionID,
+				Name:     sess.Name,
+				IsActive: true,
+				Status:   "active",
+			}),
+			UpdateMode: "replace",
+		}, nil
 
-	case string(feishu.ActionDeleteSession):
+	case feishu.ActionDeleteSession:
 		sess, err := s.pgStore.GetSession(ctx, cb.Value.SessionID)
 		if err != nil || sess == nil {
 			log.Printf("delete session not found: %s", cb.Value.SessionID)
-			return
+			return nil, fmt.Errorf("session not found: %s", cb.Value.SessionID)
 		}
 		if err := s.routeStore.Unbind(ctx, cb.Value.SessionID); err != nil {
 			log.Printf("unbind session %s: %v", cb.Value.SessionID, err)
 		}
 		if err := s.pgStore.DeleteSession(ctx, cb.Value.SessionID); err != nil {
 			log.Printf("delete session %s: %v", cb.Value.SessionID, err)
-			return
+			return nil, err
 		}
-		_ = feishu.BuildSessionDeletedCard(cb.UserID, sess.Name)
+		return &feishu.CardResponse{
+			Card:       feishu.BuildSessionDeletedCard(cb.UserID, sess.Name),
+			UpdateMode: "replace",
+		}, nil
 
 	default:
 		log.Printf("unknown card action: %s", cb.Action)
+		return nil, fmt.Errorf("unknown action: %s", cb.Action)
 	}
 }
 

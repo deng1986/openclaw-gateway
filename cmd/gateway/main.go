@@ -89,25 +89,22 @@ func main() {
 
 	healthHandler := health.NewHandler(pgStore, redisStore, instancePool)
 
-	// --- Feishu WebSocket client ---
+	// --- Feishu polling client (Plan B: long polling, no public URL needed) ---
 	if cfg.FeishuAppID != "" {
-		wsClient := feishu.NewWSClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
-		dispatcher := feishu.NewEventDispatcher(wsClient)
-		dispatcher.OnTextMessage(func(ctx context.Context, userID, text, sessionID string) (string, error) {
-			log.Printf("[ws] text: user=%s text=%s", userID, text)
-			return "", nil
-		})
-		dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
-			return srv.handleCommand(ctx, userID, cmd, args)
-		})
-		dispatcher.OnCardAction(func(ctx context.Context, cb *feishu.FeishuCardCallback) error {
-			_, err := srv.dispatchCardAction(ctx, cb)
-			return err
-		})
+		pollClient := feishu.NewPollClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
+		pollClient.SetHandlers(
+			func(ctx context.Context, userID, text, sessionID string) {
+				log.Printf("[feishu-poll] text: user=%s text=%s", userID, text)
+			},
+			nil, // card actions not available in poll mode
+			func(ctx context.Context, userID, cmd, args string) {
+				srv.handleCommand(ctx, userID, cmd, args)
+			},
+		)
 		go func() {
-			log.Println("[ws] starting Feishu WebSocket client...")
-			if err := wsClient.Start(); err != nil {
-				log.Printf("[ws] client stopped: %v", err)
+			log.Println("[feishu-poll] starting polling client...")
+			if err := pollClient.Start(); err != nil {
+				log.Printf("[feishu-poll] stopped: %v", err)
 			}
 		}()
 	}

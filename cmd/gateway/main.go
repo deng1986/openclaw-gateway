@@ -134,13 +134,37 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	sig := <-sigCh
 
-	log.Println("Shutting down...")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	apiSrv.Shutdown(ctx)
-	debugSrv.Shutdown(ctx)
+	log.Printf("Received %v, starting graceful shutdown...", sig)
+
+	// Phase 1: stop accepting new connections, drain in-flight requests.
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer shutdownCancel()
+
+	log.Println("Draining API server connections...")
+	if err := apiSrv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("API server forced shutdown: %v", err)
+	} else {
+		log.Println("API server drained")
+	}
+
+	log.Println("Draining debug server connections...")
+	if err := debugSrv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("Debug server forced shutdown: %v", err)
+	} else {
+		log.Println("Debug server drained")
+	}
+
+	// Phase 2: close storage connections.
+	log.Println("Closing storage connections...")
+	redisClient.Close()
+	log.Println("Redis connection closed")
+
+	pgPool.Close()
+	log.Println("PostgreSQL pool closed")
+
+	log.Println("Gateway shut down gracefully")
 }
 
 // ---- Session handlers ----

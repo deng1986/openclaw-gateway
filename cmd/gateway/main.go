@@ -31,6 +31,7 @@ import (
 	"gateway/internal/storage"
 
 	feishu "gateway/internal/adapter/feishu"
+	"gateway/internal/adapter/openclaw"
 
 	"github.com/go-redis/redis/v8"
 	"github.com/jackc/pgx/v4/pgxpool"
@@ -38,12 +39,13 @@ import (
 
 // server bundles all dependencies for HTTP handlers.
 type server struct {
-	cfg          *config.Config
-	pgStore      *storage.PGStore
-	routeStore   *storage.RouteStoreImpl
-	instancePool *storage.StaticInstancePool
-	router       *router.Router
-	adapter      feishu.IMAdapter
+	cfg            *config.Config
+	pgStore        *storage.PGStore
+	routeStore     *storage.RouteStoreImpl
+	instancePool   *storage.StaticInstancePool
+	router         *router.Router
+	adapter        feishu.IMAdapter
+	openclawClient openclaw.OpenClawClient
 }
 
 func main() {
@@ -76,12 +78,13 @@ func main() {
 	gw := router.New(routeStore, instancePool)
 
 	srv := &server{
-		cfg:          cfg,
-		pgStore:      pgStore,
-		routeStore:   routeStore,
-		instancePool: instancePool,
-		router:       gw,
-		adapter:      feishu.New(fmt.Sprintf("http://localhost:%d", cfg.Port)),
+		cfg:            cfg,
+		pgStore:        pgStore,
+		routeStore:     routeStore,
+		instancePool:   instancePool,
+		router:         gw,
+		adapter:        feishu.New(fmt.Sprintf("http://localhost:%d", cfg.Port)),
+		openclawClient: openclaw.NewMockClient(),
 	}
 
 	healthHandler := health.NewHandler(pgStore, redisStore, instancePool)
@@ -386,19 +389,37 @@ func (s *server) sendMessage(w http.ResponseWriter, r *http.Request, sessionID s
 	}
 
 	// 4. Forward to OpenClaw instance with history context.
-	// Phase 1: placeholder — real implementation calls OpenClaw API.
-	_ = instanceID
-	_ = history
-	_ = truncated
+	instanceURL := "http://" + instanceID // Phase 1: assumes instance ID is host:port
+	resp, forwardErr := s.openclawClient.Forward(r.Context(), instanceURL, history, req.Content)
+	if forwardErr != nil {
+		log.Printf("openclaw forward: %v", forwardErr)
+		http.Error(w, fmt.Sprintf(`{"error":"openclaw unavailable: %v"}`, forwardErr), http.StatusBadGateway)
+		return
+	}
 
-	// 5. Return acknowledgment.
+	// 5. Save assistant response.
+	reply := &session.Message{
+		SessionID:  sessionID,
+		UserID:     req.UserID,
+		Role:       "assistant",
+		Content:    resp.Content,
+		TokenCount: resp.TokenCount,
+	}
+	if _, err := s.pgStore.SaveMessage(r.Context(), reply); err != nil {
+		log.Printf("save assistant message: %v", err)
+		// Non-fatal: user message is already saved.
+	}
+
+	// 6. Return acknowledgment with response.
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]interface{}{
-		"message_id":   msg.ID,
-		"session_id":   sessionID,
-		"instance_id":  instanceID,
-		"history_count": len(history),
-		"truncated":    truncated,
+		"message_id":      msg.ID,
+		"reply_id":        reply.ID,
+		"session_id":      sessionID,
+		"instance_id":     instanceID,
+		"content":         resp.Content,
+		"history_count":   len(history),
+		"truncated":       truncated,
 	})
 }
 

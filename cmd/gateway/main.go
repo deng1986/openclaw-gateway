@@ -89,6 +89,29 @@ func main() {
 
 	healthHandler := health.NewHandler(pgStore, redisStore, instancePool)
 
+	// --- Feishu WebSocket client ---
+	if cfg.FeishuAppID != "" {
+		wsClient := feishu.NewWSClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
+		dispatcher := feishu.NewEventDispatcher(wsClient)
+		dispatcher.OnTextMessage(func(ctx context.Context, userID, text, sessionID string) (string, error) {
+			log.Printf("[ws] text: user=%s text=%s", userID, text)
+			return "", nil
+		})
+		dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {
+			return srv.handleCommand(ctx, userID, cmd, args)
+		})
+		dispatcher.OnCardAction(func(ctx context.Context, cb *feishu.FeishuCardCallback) error {
+			_, err := srv.dispatchCardAction(ctx, cb)
+			return err
+		})
+		go func() {
+			log.Println("[ws] starting Feishu WebSocket client...")
+			if err := wsClient.Start(); err != nil {
+				log.Printf("[ws] client stopped: %v", err)
+			}
+		}()
+	}
+
 	// --- Main API server ---
 	apiMux := http.NewServeMux()
 
@@ -590,6 +613,54 @@ func (s *server) dispatchCardAction(ctx context.Context, cb *feishu.FeishuCardCa
 	default:
 		log.Printf("unknown card action: %s", cb.Action)
 		return nil, fmt.Errorf("unknown action: %s", cb.Action)
+	}
+}
+
+// handleCommand processes text commands received via WebSocket.
+// Supported commands: /new <name>, /list, /switch <id>, /delete <id>, /history, /help
+func (s *server) handleCommand(ctx context.Context, userID, cmd, args string) (string, error) {
+	switch cmd {
+	case "/help":
+		return "命令列表:\n/new <名称> - 新建会话\n/list - 查看会话列表\n/switch <id> - 切换会话\n/delete <id> - 删除会话\n/history - 查看当前会话历史", nil
+	case "/new":
+		name := args
+		if name == "" {
+			name = "新会话"
+		}
+		sess := &session.Session{UserID: userID, Name: name}
+		if err := s.pgStore.CreateSession(ctx, sess); err != nil {
+			log.Printf("command /new: %v", err)
+			return "", fmt.Errorf("创建失败")
+		}
+		return fmt.Sprintf("会话已创建: %s (%s)", sess.Name, sess.ID[:8]), nil
+	case "/list":
+		sessions, err := s.pgStore.ListSessions(ctx, userID)
+		if err != nil {
+			return "", fmt.Errorf("获取列表失败")
+		}
+		if len(sessions) == 0 {
+			return "暂无会话，输入 /new <名称> 创建一个", nil
+		}
+		msg := "你的会话:\n"
+		for _, sess := range sessions {
+			msg += fmt.Sprintf("- %s (%s)\n", sess.Name, sess.ID[:8])
+		}
+		return msg, nil
+	case "/switch":
+		return "会话切换功能请使用卡片界面。输入 /list 查看可用会话。", nil
+	case "/delete":
+		if args == "" {
+			return "格式: /delete <会话ID>", nil
+		}
+		if err := s.pgStore.DeleteSession(ctx, args); err != nil {
+			return "", fmt.Errorf("删除失败: %v", err)
+		}
+		s.routeStore.Unbind(ctx, args)
+		return "会话已删除", nil
+	case "/history":
+		return "历史查询请使用卡片界面查看。", nil
+	default:
+		return fmt.Sprintf("未知命令: %s\n输入 /help 查看可用命令", cmd), nil
 	}
 }
 

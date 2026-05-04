@@ -92,7 +92,10 @@ func (c *PollClient) poll() {
 		return
 	}
 
-	url := "https://open.feishu.cn/open-apis/im/v1/messages?receive_type=open_id&page_size=20"
+	// List messages sent to the bot.
+	// For a bot, we need to list messages from each chat separately.
+	// Start by listing recent conversations, then fetch messages from each.
+	url := "https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=chat_id&page_size=20"
 	if c.lastMsgID != "" {
 		url += "&page_token=" + c.lastMsgID
 	}

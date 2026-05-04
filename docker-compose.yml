@@ -1,0 +1,79 @@
+# Gateway local development environment.
+# docker compose up → Gateway + PG(pgvector) + Redis + Toxiproxy all running.
+# Gateway connects through Toxiproxy so network fault injection works during dev.
+
+version: "3.9"
+
+services:
+  # PostgreSQL with pgvector extension for Phase 3 semantic search.
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: gateway
+      POSTGRES_PASSWORD: gateway
+      POSTGRES_DB: gateway
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gateway"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  # Redis for route binding cache.
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 10
+
+  # Toxiproxy — network fault injection for chaos testing during development.
+  # Proxies PG on :15432 and Redis on :16379.
+  # Gateway connects through these proxy ports so toxics (latency, disconnect, timeout) apply.
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:latest
+    ports:
+      - "8474:8474"   # Toxiproxy API
+      - "15432:15432" # PG proxy
+      - "16379:16379" # Redis proxy
+    volumes:
+      - ./toxiproxy.json:/etc/toxiproxy/config.json
+    command: ["-config", "/etc/toxiproxy/config.json"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # Gateway — connects through Toxiproxy for development.
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"  # API
+      - "8180:8180"  # Debug/metrics (isolated router)
+    environment:
+      GATEWAY_PORT: "8080"
+      # Point to Toxiproxy proxies so fault injection works.
+      PG_HOST: toxiproxy
+      PG_PORT: "15432"
+      PG_USER: gateway
+      PG_PASSWORD: gateway
+      PG_DATABASE: gateway
+      PG_SSLMODE: disable
+      REDIS_ADDR: toxiproxy:16379
+      REDIS_DB: "0"
+      FEATURE_GATEWAY_ENABLED: "true"
+      OPENCLAW_INSTANCES: "openclaw-001:9000,openclaw-002:9000,openclaw-003:9000"
+    depends_on:
+      toxiproxy:
+        condition: service_started
+
+volumes:
+  pgdata:

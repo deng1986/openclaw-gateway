@@ -10,7 +10,7 @@ import (
 type responseWriter struct {
 	http.ResponseWriter
 	status      int
-	bytesWriten int64
+	bytesWritten int64
 }
 
 func (rw *responseWriter) WriteHeader(status int) {
@@ -23,7 +23,7 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 		rw.status = http.StatusOK
 	}
 	n, err := rw.ResponseWriter.Write(b)
-	rw.bytesWriten += int64(n)
+	rw.bytesWritten += int64(n)
 	return n, err
 }
 
@@ -61,7 +61,7 @@ func StructuredLogger(next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"status", wrapped.status,
 			"duration_ms", duration.Milliseconds(),
-			"bytes", wrapped.bytesWriten,
+			"bytes", wrapped.bytesWritten,
 			"remote_addr", r.RemoteAddr,
 			"user_agent", r.UserAgent(),
 		)

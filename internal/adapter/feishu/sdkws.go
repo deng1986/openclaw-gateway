@@ -31,23 +31,29 @@ func NewSDKWSClient(appID, appSecret string) *SDKWSClient {
 	return &SDKWSClient{appID: appID, appSecret: appSecret}
 }
 
-// SendMessage sends a card or text reply to a user via Feishu REST API.
+// SendMessage sends an interactive card message to a user via Feishu REST API.
 func (c *SDKWSClient) SendMessage(ctx context.Context, userID, content string) error {
+	return c.sendMessage(ctx, userID, "interactive", content)
+}
+
+// SendTextMessage sends a plain text message to a user via Feishu REST API.
+// The text is wrapped in the Feishu text content format {"text":"..."}.
+func (c *SDKWSClient) SendTextMessage(ctx context.Context, userID, text string) error {
+	content, _ := json.Marshal(map[string]string{"text": text})
+	return c.sendMessage(ctx, userID, "text", string(content))
+}
+
+// sendMessage is the shared low-level send that all message types use.
+func (c *SDKWSClient) sendMessage(ctx context.Context, userID, msgType, content string) error {
 	token, err := c.getAccessToken()
 	if err != nil {
 		return fmt.Errorf("token: %w", err)
 	}
 
-	msgType := "interactive"
-	msgContent := content
-	if len(content) == 0 || content[0] != '{' {
-		msgType = "text"
-		msgContent = fmt.Sprintf(`{"text":%q}`, content)
-	}
-	body, _ := json.Marshal(map[string]string{
+	body, _ := json.Marshal(map[string]interface{}{
 		"receive_id": userID,
 		"msg_type":   msgType,
-		"content":    msgContent,
+		"content":    content,
 	})
 
 	req, _ := http.NewRequestWithContext(ctx, "POST",
@@ -63,7 +69,7 @@ func (c *SDKWSClient) SendMessage(ctx context.Context, userID, content string) e
 	defer resp.Body.Close()
 
 	respBody, _ := io.ReadAll(resp.Body)
-	log.Printf("[sdk-ws] send: user=%s status=%d body=%s", userID, resp.StatusCode, truncateForLog(string(respBody), 100))
+	log.Printf("[sdk-ws] send-%s: user=%s status=%d body=%s", msgType, userID, resp.StatusCode, truncateForLog(string(respBody), 100))
 	return nil
 }
 

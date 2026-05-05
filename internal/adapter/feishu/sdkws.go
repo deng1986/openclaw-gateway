@@ -48,7 +48,6 @@ func (c *SDKWSClient) Start(ctx context.Context) error {
 	c.client = ws.NewClient(c.appID, c.appSecret,
 		ws.WithEventHandler(handler),
 		ws.WithLogLevel(larkcore.LogLevelInfo),
-		ws.WithDomain("feishu"),
 	)
 
 	log.Println("[sdk-ws] starting Feishu WebSocket client...")

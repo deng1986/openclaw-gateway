@@ -228,7 +228,7 @@ func readSessionPreview(transcriptPath string) string {
 		}
 
 		// Skip trivial messages (e.g. "hi", "hello", "reply pong", test messages).
-		if len([]rune(text)) < 15 {
+		if len([]rune(text)) < 10 {
 			continue
 		}
 

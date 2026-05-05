@@ -8,6 +8,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync"
+	"time"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -24,11 +26,48 @@ type SDKWSClient struct {
 	onMessage   func(ctx context.Context, userID, content, sessionID string)
 	onCommand   func(ctx context.Context, userID, cmd, args string)
 	onCardAction func(ctx context.Context, cb *FeishuCardCallback)
+
+	// Deduplication: tracks recently processed message IDs to prevent
+	// double-processing from Feishu event redelivery or plugin overlap.
+	recentMsgs sync.Map // message_id → time.Time
 }
 
 // NewSDKWSClient creates a WS client using the official Lark Go SDK.
 func NewSDKWSClient(appID, appSecret string) *SDKWSClient {
-	return &SDKWSClient{appID: appID, appSecret: appSecret}
+	c := &SDKWSClient{appID: appID, appSecret: appSecret}
+	go c.pruneRecentMessages(1 * time.Minute)
+	return c
+}
+
+// ============================================================================
+// Message deduplication
+// ============================================================================
+
+const msgDedupTTL = 5 * time.Minute
+
+// isDuplicate checks if a message_id was already processed within the TTL.
+// If not, it records the message_id and returns false.
+func (c *SDKWSClient) isDuplicate(msgID string) bool {
+	if msgID == "" {
+		return false // can't dedup without an ID
+	}
+	_, loaded := c.recentMsgs.LoadOrStore(msgID, time.Now())
+	return loaded
+}
+
+// pruneRecentMessages periodically removes expired entries from the dedup map.
+func (c *SDKWSClient) pruneRecentMessages(interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for range ticker.C {
+		cutoff := time.Now().Add(-msgDedupTTL)
+		c.recentMsgs.Range(func(key, value interface{}) bool {
+			if t, ok := value.(time.Time); ok && t.Before(cutoff) {
+				c.recentMsgs.Delete(key)
+			}
+			return true
+		})
+	}
 }
 
 // SendMessage sends an interactive card message to a user via Feishu REST API.
@@ -137,6 +176,15 @@ func (c *SDKWSClient) handleMessage(ctx context.Context, event *larkim.P2Message
 	}
 
 	msg := event.Event.Message
+
+	// Deduplication: skip if this message_id was already processed.
+	if msg.MessageId != nil && *msg.MessageId != "" {
+		if c.isDuplicate(*msg.MessageId) {
+			log.Printf("[sdk-ws] duplicate message ignored: msg_id=%s", *msg.MessageId)
+			return nil
+		}
+	}
+
 	content := ""
 	if msg.Content != nil {
 		// Parse content JSON to extract text
@@ -157,7 +205,7 @@ func (c *SDKWSClient) handleMessage(ctx context.Context, event *larkim.P2Message
 		return nil
 	}
 
-	log.Printf("[sdk-ws] message: user=%s text=%s", senderID, content)
+	log.Printf("[sdk-ws] message: user=%s msg_id=%s text=%s", senderID, ptrToString(msg.MessageId), content)
 
 	// Check for command prefix
 	if cmd, args := parseCommand(content); cmd != "" {
@@ -172,4 +220,11 @@ func (c *SDKWSClient) handleMessage(ctx context.Context, event *larkim.P2Message
 		c.onMessage(ctx, senderID, content, "")
 	}
 	return nil
+}
+
+func ptrToString(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

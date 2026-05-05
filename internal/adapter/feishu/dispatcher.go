@@ -65,8 +65,6 @@ type CommandHandler func(ctx context.Context, userID, cmd, args string) (reply s
 type CommandType string
 
 const (
-	CmdHelp    CommandType = "help"
-	CmdNew     CommandType = "new"
 	CmdList    CommandType = "list"
 	CmdSwitch  CommandType = "switch"
 	CmdSearch  CommandType = "search"
@@ -82,10 +80,13 @@ type ParsedCommand struct {
 }
 
 // ParseCommand parses a text message into a command.
-// Supported commands:
+// Only Gateway-unique commands are recognized here. OpenClaw built-in commands
+// (/new, /help, /reset, /status, /compact, /stop, /clear, /focus, /model,
+// /think, /verbose, /fast, /export, /usage, /skill, /agents, /kill, /steer)
+// are NOT intercepted and pass through to OpenClaw.
 //
-//	/help                  → show command list
-//	/new <name>            → create a new named session
+// Gateway commands:
+//
 //	/list                  → list recent sessions
 //	/switch <keyword>      → switch to session by name (fuzzy match)
 //	/search <keyword>      → search sessions by keyword
@@ -104,10 +105,6 @@ func ParseCommand(text string) ParsedCommand {
 
 	var cmdType CommandType
 	switch cmd {
-	case "help":
-		cmdType = CmdHelp
-	case "new":
-		cmdType = CmdNew
 	case "list":
 		cmdType = CmdList
 	case "switch":

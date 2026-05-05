@@ -15,54 +15,6 @@ func newTestRouter() *CommandRouter {
 	return NewCommandRouter(NewMemSessionStore())
 }
 
-// TestE2E_Help verifies /help produces a valid Feishu Message Card.
-func TestE2E_Help(t *testing.T) {
-	router := newTestRouter()
-	cmd := ParseCommand("/help")
-
-	cardJSON, err := router.Handle(context.Background(), cmd)
-	if err != nil {
-		t.Fatalf("handle /help: %v", err)
-	}
-
-	card := parseFeishuCard(t, cardJSON)
-
-	// Verify header
-	assertHeader(t, card, "会话管理 — 可用命令", "blue")
-
-	// Verify elements contain expected commands
-	elements := card["elements"].([]interface{})
-	foundList := false
-	foundSwitch := false
-	foundSearch := false
-	foundNew := false
-	foundHelp := false
-	for _, el := range elements {
-		e := el.(map[string]interface{})
-		if text, ok := getElementText(e); ok {
-			if strings.Contains(text, "/list") {
-				foundList = true
-			}
-			if strings.Contains(text, "/switch") {
-				foundSwitch = true
-			}
-			if strings.Contains(text, "/search") {
-				foundSearch = true
-			}
-			if strings.Contains(text, "/new") {
-				foundNew = true
-			}
-			if strings.Contains(text, "/help") {
-				foundHelp = true
-			}
-		}
-	}
-	if !foundList || !foundSwitch || !foundSearch || !foundNew || !foundHelp {
-		t.Errorf("help card missing commands: list=%v switch=%v search=%v new=%v help=%v",
-			foundList, foundSwitch, foundSearch, foundNew, foundHelp)
-	}
-}
-
 // TestE2E_List verifies /list with 3 pre-seeded sessions.
 func TestE2E_List(t *testing.T) {
 	router := newTestRouter()
@@ -170,37 +122,6 @@ func TestE2E_Switch_MultipleMatch(t *testing.T) {
 	assertHeader(t, card, "匹配多个会话", "yellow")
 }
 
-// TestE2E_NewSession creates a new session and verifies active switch.
-func TestE2E_NewSession(t *testing.T) {
-	router := newTestRouter()
-	cmd := ParseCommand("/new 性能优化分析")
-
-	cardJSON, err := router.Handle(context.Background(), cmd)
-	if err != nil {
-		t.Fatalf("handle /new: %v", err)
-	}
-
-	card := parseFeishuCard(t, cardJSON)
-	assertHeader(t, card, "会话已创建", "green")
-
-	found := findTextInCard(t, card, "性能优化分析")
-	if !found {
-		t.Error("new session card should contain session name")
-	}
-
-	// Verify new session is now active
-	if router.ActiveKey() == "sess_marketing_001" {
-		t.Error("active key should have changed to new session")
-	}
-
-	// Verify /list now includes the new session
-	listCmd := ParseCommand("/list")
-	listJSON, _ := router.Handle(context.Background(), listCmd)
-	if !strings.Contains(listJSON, "性能优化分析") {
-		t.Error("list should include newly created session")
-	}
-}
-
 // TestE2E_Search verifies /search finds sessions by keyword.
 func TestE2E_Search(t *testing.T) {
 	router := newTestRouter()
@@ -243,9 +164,9 @@ func TestE2E_UnknownCommand(t *testing.T) {
 	card := parseFeishuCard(t, cardJSON)
 	assertHeader(t, card, "未知命令", "yellow")
 
-	found := findTextInCard(t, card, "/help")
+	found := findTextInCard(t, card, "/list")
 	if !found {
-		t.Error("unknown command card should suggest /help")
+		t.Error("unknown command card should suggest /list")
 	}
 }
 
@@ -260,9 +181,7 @@ func TestCardJSON_ValidFeishuFormat(t *testing.T) {
 		name     string
 		cardJSON string
 	}{
-		{"help", BuildHelpCard()},
 		{"list", BuildSessionListSimpleCard(NewMemSessionStore().sessions, "sess_marketing_001")},
-		{"new", BuildNewSessionCard("测试会话", "sess_test_001", "2026-05-05T10:00:00Z")},
 		{"switch_confirm", BuildSwitchConfirmCard(SessionInfo{Key: "sess_test_001", Name: "测试会话", LastPreview: "preview"})},
 		{"switch_multiple", BuildSwitchMultipleCard("关键词", []SessionInfo{
 			{Key: "key_a", Name: "会话A", LastPreview: "预览A"},
@@ -313,9 +232,7 @@ func TestCardJSON_ValidFeishuFormat(t *testing.T) {
 // TestCardJSON_IsValidJSON verifies all card outputs are parseable JSON.
 func TestCardJSON_IsValidJSON(t *testing.T) {
 	cards := []string{
-		BuildHelpCard(),
 		BuildSessionListSimpleCard(NewMemSessionStore().sessions, "sess_marketing_001"),
-		BuildNewSessionCard("test", "test_key", "2026-05-05T10:00:00Z"),
 		BuildSwitchConfirmCard(SessionInfo{Key: "test_key", Name: "test", LastPreview: "preview"}),
 		BuildSwitchMultipleCard("kw", []SessionInfo{}),
 		BuildNoMatchCard("kw"),
@@ -341,15 +258,13 @@ func TestParseCommand_AllCommands(t *testing.T) {
 		wantType CommandType
 		wantArgs string
 	}{
-		{"/help", CmdHelp, ""},
 		{"/list", CmdList, ""},
 		{"/switch 营销", CmdSwitch, "营销"},
 		{"/search 数据库", CmdSearch, "数据库"},
-		{"/new 新会话名称", CmdNew, "新会话名称"},
 		{"普通消息", CmdUnknown, ""},
-		{"  /help  ", CmdHelp, ""},     // whitespace trimmed
-		{"/HELP", CmdHelp, ""},          // case insensitive
-		{"/List", CmdList, ""},          // case insensitive
+		{"/help", CmdUnknown, ""},         // /help is OpenClaw's command, not Gateway's
+		{"/new test", CmdUnknown, "test"}, // /new is OpenClaw's command, not Gateway's
+		{"/List", CmdList, ""},            // case insensitive
 		{"/SwItCh test", CmdSwitch, "test"},
 	}
 

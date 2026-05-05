@@ -53,6 +53,32 @@ func main() {
 			if args == "" {
 				parsed = feishu.ParseCommand(cmd)
 			}
+
+			// Non-Gateway commands → forward to OpenClaw.
+			// OpenClaw built-in commands (/new, /help, /reset, /status,
+			// /compact, /stop, /clear, /focus, /model, /think, /verbose,
+			// /fast, /export, /usage, /skill, /agents, /kill, /steer)
+			// are not intercepted — they pass through as text messages.
+			if parsed.Type == feishu.CmdUnknown {
+				fullText := cmd
+				if args != "" {
+					fullText += " " + args
+				}
+				key := store.GetActiveKey()
+				_, fwdErr := forwardClient.Forward(ctx, key, fullText)
+				if fwdErr != nil {
+					log.Printf("[gateway] forward command error: %v", fwdErr)
+					// Send error card back so user sees something
+					if sendErr := wsClient.SendMessage(ctx, userID, feishu.BuildErrorCard("命令执行失败: "+fwdErr.Error())); sendErr != nil {
+						log.Printf("[gateway] send error: %v", sendErr)
+					}
+					return "", fwdErr
+				}
+				// OpenClaw sends the reply directly via its Feishu plugin.
+				return "", nil
+			}
+
+			// Gateway commands: /list, /switch, /search.
 			reply, err := cmdRouter.Handle(ctx, parsed)
 			if err != nil {
 				return reply, err

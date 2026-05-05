@@ -5,13 +5,11 @@
 //	SDK WS event → ParseCommand() → CommandRouter.Handle() → OpenClaw HTTP API
 //	                                                       → Card JSON response
 //
-// Commands:
+// Commands (only Gateway-unique; OpenClaw handles the rest):
 //
 //	/list              → GET OpenClaw sessions → session list card
 //	/switch <keyword>  → fuzzy-match session name → switch confirmation card
 //	/search <keyword>  → keyword-match sessions → search result card
-//	/new <name>        → POST OpenClaw create session → confirmation card
-//	/help              → command reference card
 //
 // Session key management:
 //   - Active session key cached in memory (volatile, re-reads from OpenClaw on restart)
@@ -87,12 +85,8 @@ func (r *CommandRouter) Handle(ctx context.Context, cmd ParsedCommand) (cardJSON
 	}
 
 	switch cmd.Type {
-	case CmdHelp:
-		return r.handleHelp()
 	case CmdList:
 		return r.handleList(ctx)
-	case CmdNew:
-		return r.handleNew(ctx, cmd.Args)
 	case CmdSwitch:
 		return r.handleSwitch(ctx, cmd.Args)
 	case CmdSearch:
@@ -108,11 +102,6 @@ func (r *CommandRouter) Handle(ctx context.Context, cmd ParsedCommand) (cardJSON
 // Command implementations
 // ============================================================================
 
-func (r *CommandRouter) handleHelp() (string, error) {
-	card := BuildHelpCard()
-	return card, nil
-}
-
 func (r *CommandRouter) handleList(ctx context.Context) (string, error) {
 	sessions, err := r.store.List(ctx)
 	if err != nil {
@@ -121,25 +110,6 @@ func (r *CommandRouter) handleList(ctx context.Context) (string, error) {
 	}
 
 	card := BuildSessionListSimpleCard(sessions, r.activeKey)
-	return card, nil
-}
-
-func (r *CommandRouter) handleNew(ctx context.Context, name string) (string, error) {
-	if strings.TrimSpace(name) == "" {
-		return BuildErrorCard("请指定会话名称。示例: /new 数据库迁移"), nil
-	}
-
-	sess, err := r.store.Create(ctx, strings.TrimSpace(name))
-	if err != nil {
-		log.Printf("[cmdhandler] create session: %v", err)
-		return BuildErrorCard("创建会话失败，请稍后重试"), nil
-	}
-
-	// Auto-switch to the new session.
-	r.activeKey = sess.Key
-	r.store.SetActiveKey(sess.Key)
-
-	card := BuildNewSessionCard(sess.Name, sess.Key, sess.CreatedAt)
 	return card, nil
 }
 

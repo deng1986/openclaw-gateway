@@ -13,34 +13,11 @@ package feishu
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 )
 
 // ============================================================================
 // Card builders — one per command
 // ============================================================================
-
-// BuildHelpCard builds the /help command reference card.
-func BuildHelpCard() string {
-	return marshalSimpleCard(simpleCard{
-		Header: &simpleHeader{
-			Title:    "会话管理 — 可用命令",
-			Template: "blue",
-		},
-		Elements: []simpleElement{
-			{Tag: "div", Text: s("**命令列表**")},
-			{Tag: "div", Text: s(
-				"**/list** — 列出所有会话\n" +
-				"**/switch 关键词** — 按名称切换会话\n" +
-				"**/search 关键词** — 搜索会话\n" +
-				"**/new 名称** — 创建新会话\n" +
-				"**/help** — 显示此帮助",
-			)},
-			{Tag: "hr"},
-			{Tag: "note", Text: s("直接发消息即可与 AI 对话，当前会话自动保持上下文")},
-		},
-	})
-}
 
 // BuildSessionListSimpleCard builds the /list result card.
 // Highlights the active session with a marker.
@@ -52,7 +29,7 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 				Template: "blue",
 			},
 			Elements: []simpleElement{
-				{Tag: "div", Text: s("你还没有创建任何会话。\n\n用 **/new 名称** 创建第一个会话开始工作。")},
+				{Tag: "div", Text: s("你还没有创建任何会话。\n\n发送 **/new 名称** 创建第一个会话开始工作。")},
 			},
 		})
 	}
@@ -97,32 +74,13 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 	// Footer hint.
 	elements = append(elements, simpleElement{
 		Tag:  "note",
-		Text: s("/switch 关键词 切换 · /search 关键词 搜索 · /new 名称 创建"),
+		Text: s("/switch 关键词 切换 · /search 关键词 搜索 · /list 列出全部"),
 	})
 
 	headerTitle := fmt.Sprintf("会话列表 (共 %d 个)", total)
 	return marshalSimpleCard(simpleCard{
 		Header:   &simpleHeader{Title: headerTitle, Template: "blue"},
 		Elements: elements,
-	})
-}
-
-// BuildNewSessionCard builds the /new confirmation card.
-func BuildNewSessionCard(name, key, createdAt string) string {
-	return marshalSimpleCard(simpleCard{
-		Header: &simpleHeader{
-			Title:    "新会话已创建",
-			Template: "green",
-		},
-		Elements: []simpleElement{
-			{Tag: "div", Fields: []simpleField{
-				{IsShort: true, Text: value("**会话名称**", name)},
-				{IsShort: true, Text: value("**会话 ID**", truncateIDSimple(key))},
-			}},
-			{Tag: "div", Text: s(fmt.Sprintf("创建时间：%s", createdAt))},
-			{Tag: "hr"},
-			{Tag: "note", Text: s("已自动切换到此会话。现在可以开始对话了。")},
-		},
 	})
 }
 
@@ -187,7 +145,7 @@ func BuildNoMatchCard(keyword string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(fmt.Sprintf("没有找到匹配 \"%s\" 的会话。", keyword))},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("用 /list 查看所有会话 · /new 名称 创建新会话")},
+			{Tag: "note", Text: s("用 /list 查看所有会话 · /search 关键词 搜索会话")},
 		},
 	})
 }
@@ -226,7 +184,7 @@ func BuildUnknownCommandCard(rawText string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(fmt.Sprintf("无法识别命令: %s", rawText))},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("输入 /help 查看可用命令列表")},
+			{Tag: "note", Text: s("输入 /list 查看所有会话")},
 		},
 	})
 }
@@ -242,7 +200,7 @@ func BuildErrorCard(message string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(message)},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("输入 /help 查看可用命令")},
+			{Tag: "note", Text: s("输入 /list 查看所有会话")},
 		},
 	})
 }
@@ -366,8 +324,3 @@ func truncateStr(s string, maxLen int) string {
 	return string(runes[:maxLen]) + "..."
 }
 
-// escapeJSON safely escapes a string for JSON embedding.
-func escapeJSON(s string) string {
-	b, _ := json.Marshal(s)
-	return strings.Trim(string(b), `"`)
-}

@@ -1,0 +1,120 @@
+# Gateway E2E Test Environment (MBP13 Docker Isolation)
+#
+# Purpose: Run Gateway + OpenClaw in isolated Docker containers on MBP13
+# for end-to-end testing with the Feishu test bot (cli_a943b413c0e19bd9).
+#
+# Isolation: All components in Docker internal network, no host port conflicts.
+#   - Gateway:   only exposes 8080 to localhost (Feishu WS outbound only)
+#   - OpenClaw:   only exposes 18789 to Docker internal network
+#   - PG + Redis: internal only
+#
+# Cleanup: docker compose down -v (removes all containers + volumes)
+#
+# Usage:
+#   1. Copy this file to MBP13: ~/ai/gateway/docker-compose.test.yml
+#   2. Set env vars: APP_ID, APP_SECRET, OPENCLAW_URL
+#   3. docker compose -f docker-compose.test.yml up -d
+#   4. docker compose -f docker-compose.test.yml logs -f gateway
+#   5. docker compose -f docker-compose.test.yml down -v
+
+version: "3.8"
+
+services:
+  # ---- PostgreSQL (OpenClaw session store) ----
+  postgres:
+    image: postgres:16-alpine
+    container_name: gateway-test-pg
+    environment:
+      POSTGRES_USER: openclaw
+      POSTGRES_PASSWORD: openclaw_test
+      POSTGRES_DB: openclaw
+    volumes:
+      - pg_test_data:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5433:5432"  # mapped to 5433 to avoid host PG conflict
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U openclaw"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ---- Redis (optional, for OpenClaw caching) ----
+  redis:
+    image: redis:7-alpine
+    container_name: gateway-test-redis
+    ports:
+      - "127.0.0.1:6380:6379"  # mapped to 6380 to avoid host Redis conflict
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  # ---- OpenClaw (AI engine + session manager) ----
+  openclaw:
+    image: ${OPENCLAW_IMAGE:-openclaw:latest}
+    container_name: gateway-test-openclaw
+    environment:
+      HOME: /home/node
+      TERM: xterm-256color
+      TZ: ${TZ:-Asia/Shanghai}
+      # OpenClaw config — use isolated state directory
+      OPENCLAW_CONFIG_DIR: /home/node/.openclaw-test
+      OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw-test/workspace
+      OPENCLAW_GATEWAY_PORT: "18789"
+      # Database
+      DATABASE_URL: postgres://openclaw:openclaw_test@postgres:5432/openclaw
+      REDIS_URL: redis://redis:6379
+      # Disable Feishu plugin WS — Gateway handles inbound
+      OPENCLAW_FEISHU_WS_ENABLED: "false"
+    volumes:
+      - openclaw_test_data:/home/node/.openclaw-test
+    ports:
+      - "127.0.0.1:18789:18789"  # only reachable from host localhost
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  # ---- Gateway (our Go binary) ----
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile.test
+    # Or use pre-built image:
+    # image: gateway:test
+    container_name: gateway-test-gw
+    environment:
+      # REQUIRED: set via .env or command line
+      APP_ID: ${APP_ID}
+      APP_SECRET: ${APP_SECRET}
+      OPENCLAW_URL: ${OPENCLAW_URL:-http://openclaw:18789}
+      # Gateway config
+      GATEWAY_PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+    ports:
+      - "127.0.0.1:8080:8080"    # health check only — Feishu WS connects OUTBOUND
+      - "127.0.0.1:8180:8180"    # debug/metrics
+    depends_on:
+      - openclaw
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+    restart: always
+
+volumes:
+  pg_test_data:
+    name: gateway-test-pg-data
+  openclaw_test_data:
+    name: gateway-test-openclaw-data
+
+# ============================================================================
+# Network: all services share the default Docker network.
+# Gateway connects OUTBOUND to Feishu WS (no inbound port needed).
+# ============================================================================

@@ -130,9 +130,11 @@ Phase 4 (1yr):    Cross-instance session sharing, team sessions
 ## 10. Test Environment Setup (Detailed)
 
 ### Machine
-- **MBA13** (MacBook Air, stable, always-on)
+- **MBP13** (MacBook Pro, does not shut down per @baojun-deng)
+- All test components run in Docker containers — fully isolated from host
 - Gateway: Go binary compiled from `~/ai/gateway/`
-- OpenClaw: upgraded to latest matching test environment
+- OpenClaw: v4.8 in Docker container
+- `docker compose down` removes everything, zero host impact
 
 ### OpenClaw Version Alignment
 - Test environment OpenClaw: **v4.8** (per @baojun-deng)

@@ -26,7 +26,7 @@ func TestE2E_List(t *testing.T) {
 	}
 
 	card := parseFeishuCard(t, cardJSON)
-	assertHeader(t, card, "会话列表", "")
+	assertHeader(t, card, "会话列表 (共 3 个)", "")
 
 	elements := card["elements"].([]interface{})
 	// Verify all 3 test sessions appear
@@ -107,15 +107,20 @@ func TestE2E_Switch_NoMatch(t *testing.T) {
 	}
 }
 
-// TestE2E_Switch_MultipleMatch simulates /gw switch with ambiguous keyword.
+// TestE2E_Switch_MultipleMatch simulates /gw switch with ambiguous keyword
+// matching multiple session names.
 func TestE2E_Switch_MultipleMatch(t *testing.T) {
 	router := newTestRouter()
-	// "sess" appears in all session keys — should produce multiple match card
-	cmd := ParseCommand("/gw switch sess")
+	// Add sessions with overlapping names to trigger multi-match.
+	router.store.Create(context.Background(), "营销数据分析")
+	router.store.Create(context.Background(), "营销活动策划")
+
+	// "营销" appears in 3 names: "Q2营销报告分析", "营销数据分析", "营销活动策划"
+	cmd := ParseCommand("/gw switch 营销")
 
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /gw switch sess: %v", err)
+		t.Fatalf("handle /gw switch 营销: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
@@ -335,6 +340,18 @@ func getElementText(el map[string]interface{}) (string, bool) {
 			if s, ok := sub.(map[string]interface{}); ok {
 				if content, ok := s["content"].(string); ok {
 					return content, true
+				}
+			}
+		}
+	}
+	// "div" elements with "fields" (used by switch confirm card)
+	if fields, ok := el["fields"].([]interface{}); ok {
+		for _, f := range fields {
+			if fm, ok := f.(map[string]interface{}); ok {
+				if text, ok := fm["text"].(map[string]interface{}); ok {
+					if content, ok := text["content"].(string); ok {
+						return content, true
+					}
 				}
 			}
 		}

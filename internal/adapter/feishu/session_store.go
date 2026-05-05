@@ -8,6 +8,8 @@ package feishu
 
 import (
 	"context"
+	"encoding/json"
+	"os/exec"
 	"sync"
 	"time"
 )
@@ -61,11 +63,39 @@ func NewMemSessionStore() *MemSessionStore {
 
 // List returns all sessions.
 func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	result := make([]SessionInfo, len(s.sessions))
-	copy(result, s.sessions)
-	return result, nil
+	cmd := exec.Command("openclaw", "sessions", "--json")
+	output, err := cmd.Output()
+	if err != nil {
+		s.mu.RLock()
+		result := make([]SessionInfo, len(s.sessions))
+		copy(result, s.sessions)
+		s.mu.RUnlock()
+		return result, nil
+	}
+	var result struct {
+		Sessions []struct {
+			Key   string `json:"key"`
+			Model string `json:"model"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(output, &result); err != nil {
+		s.mu.RLock()
+		out := make([]SessionInfo, len(s.sessions))
+		copy(out, s.sessions)
+		s.mu.RUnlock()
+		return out, nil
+	}
+	sessions := make([]SessionInfo, 0, len(result.Sessions))
+	for _, sess := range result.Sessions {
+		sessions = append(sessions, SessionInfo{
+			Key:  sess.Key,
+			Name: sess.Key,
+		})
+	}
+	s.mu.Lock()
+	s.sessions = sessions
+	s.mu.Unlock()
+	return sessions, nil
 }
 
 // Create creates a new session and returns it.

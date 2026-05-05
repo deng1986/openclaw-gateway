@@ -164,7 +164,7 @@ setup_openclaw_config() {
   },
   "channels": {
     "feishu": {
-      "wsEnabled": false
+      "enabled": false
     }
   }
 }

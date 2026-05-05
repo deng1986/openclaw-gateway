@@ -1,0 +1,29 @@
+# Gateway test Dockerfile — builds a minimal Go binary for testing.
+#
+# Usage:
+#   docker build -f Dockerfile.test -t gateway:test .
+#
+# Multi-stage build: compile in golang image, run in scratch.
+# Final binary ~15MB.
+
+FROM golang:1.22-alpine AS builder
+
+RUN apk add --no-cache git ca-certificates
+
+WORKDIR /build
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
+    go build -ldflags="-s -w" -o /gateway ./cmd/gateway
+
+FROM alpine:3.19
+RUN apk add --no-cache ca-certificates curl
+COPY --from=builder /gateway /opt/gateway/gateway
+
+EXPOSE 8080 8180
+HEALTHCHECK --interval=10s --timeout=5s --retries=3 \
+    CMD curl -f http://localhost:8080/healthz || exit 1
+
+ENTRYPOINT ["/opt/gateway/gateway"]

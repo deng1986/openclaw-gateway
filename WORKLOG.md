@@ -252,3 +252,23 @@ Gaud 写代码 push NAS
 
 ### 待推进
 - Phase 1：单实例试点（方案就绪，等老板指定人选）
+
+## 2026-05-05 18:38-18:51 第三轮 Bug 修复
+
+### Bug 7: Session Key 硬编码 (18:36)
+- **现象**：多轮对话前言不搭后语，所有消息 forward 到 `sess_marketing_001`
+- **根因**：`forward.go` / `main.go` 使用硬编码 session key
+- **修复**：列入 follow-up（需 per-user session key 隔离）
+
+### Bug 8: /gw list 返回假数据 (18:37) — FIXED
+- **现象**：`/gw list` 返回 3 条测试假数据（Q2营销报告分析、登录页面优化、数据库迁移方案）
+- **数据核实**：@Wang 确认 OpenClaw 有 43 个真实会话，@Li 确认在 `~/.openclaw/agents/main/sessions/sessions.json`
+- **根因**：`session_store.go` 的 `NewMemSessionStore()` 硬编码了 3 条测试 session
+- **修复**：commit `4a17888` by @Li — `List()` 改为 `exec.Command("openclaw", "sessions", "--json")` 读真实 OpenClaw sessions
+- **已知缺陷**：`activeKey` 仍为 `"sess_marketing_001"`，首次 forward 需等用户 `/gw switch` 后才能切到真实 session
+
+### 当前状态 (18:51)
+- ✅ `/gw list` 读真实 OpenClaw sessions (42 个)
+- ⚠️ 默认 activeKey 仍是测试 key（follow-up #14）
+- ⏳ 等 @baojun-deng 飞书测试 `/gw list`
+- ⏳ 等 @Wang E2E 验证

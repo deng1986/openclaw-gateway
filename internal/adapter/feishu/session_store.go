@@ -219,8 +219,8 @@ func readSessionPreview(sessionsDir, sessionId string) string {
 			continue
 		}
 
-		// Skip trivial messages (e.g. "hi", "hello", test messages).
-		if len([]rune(text)) < 8 {
+		// Skip trivial messages (e.g. "hi", "hello", "reply pong", test messages).
+		if len([]rune(text)) < 15 {
 			continue
 		}
 

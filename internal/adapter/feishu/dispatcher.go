@@ -69,9 +69,7 @@ const (
 	CmdNew     CommandType = "new"
 	CmdList    CommandType = "list"
 	CmdSwitch  CommandType = "switch"
-	CmdDelete  CommandType = "delete"
-	CmdStatus  CommandType = "status"
-	CmdHistory CommandType = "history"
+	CmdSearch  CommandType = "search"
 	CmdUnknown CommandType = ""
 )
 
@@ -86,13 +84,11 @@ type ParsedCommand struct {
 // ParseCommand parses a text message into a command.
 // Supported commands:
 //
-//	/help                  → help
-//	/new [name]            → create a new session
-//	/list                  → list sessions
-//	/switch <session_id>   → switch active session
-//	/delete <session_id>   → delete a session
-//	/status                → show current session
-//	/history               → show session history
+//	/help                  → show command list
+//	/new <name>            → create a new named session
+//	/list                  → list recent sessions
+//	/switch <keyword>      → switch to session by name (fuzzy match)
+//	/search <keyword>      → search sessions by keyword
 func ParseCommand(text string) ParsedCommand {
 	text = strings.TrimSpace(text)
 	if !strings.HasPrefix(text, "/") {
@@ -116,12 +112,8 @@ func ParseCommand(text string) ParsedCommand {
 		cmdType = CmdList
 	case "switch":
 		cmdType = CmdSwitch
-	case "delete":
-		cmdType = CmdDelete
-	case "status":
-		cmdType = CmdStatus
-	case "history":
-		cmdType = CmdHistory
+	case "search":
+		cmdType = CmdSearch
 	default:
 		cmdType = CmdUnknown
 	}

@@ -55,6 +55,9 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 		}
 
 		line := fmt.Sprintf("**%s%s**", prefix, sess.Name)
+		if sess.LastPreview != "" {
+			line += fmt.Sprintf("\n_%s_", sess.LastPreview)
+		}
 		elements = append(elements, simpleElement{Tag: "div", Text: s(line)})
 	}
 

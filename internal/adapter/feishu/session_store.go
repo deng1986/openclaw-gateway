@@ -1,16 +1,19 @@
 // Package feishu — In-memory session store backed by OpenClaw's sessions.json.
 //
-// Phase 1: reads session metadata from `openclaw sessions --json` CLI.
-// This is the richest available data source — sessions.json has no names/previews.
+// Phase 1: reads session metadata from `openclaw sessions --json` CLI
+// and first user messages from JSONL transcript files for preview text.
 //
 // Phase 2: switch to calling OpenClaw's sessions RPC API directly.
 package feishu
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -42,7 +45,6 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 	cmd := exec.Command("openclaw", "sessions", "--json")
 	output, err := cmd.Output()
 	if err != nil {
-		// Fall back to cached sessions if CLI fails.
 		s.mu.RLock()
 		result := make([]SessionInfo, len(s.sessions))
 		copy(result, s.sessions)
@@ -51,10 +53,11 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 	}
 
 	// openclaw sessions --json outputs:
-	// {"sessions":[{"key":"main","updatedAt":1714910400000,"model":"qwen3.5-plus",...}]}
+	// {"sessions":[{"key":"main","sessionId":"abc123","updatedAt":1714910400000,"model":"qwen3.5-plus",...}]}
 	var result struct {
 		Sessions []struct {
 			Key           string  `json:"key"`
+			SessionId     string  `json:"sessionId"`
 			Model         string  `json:"model"`
 			ModelProvider string  `json:"modelProvider"`
 			UpdatedAt     float64 `json:"updatedAt"` // Unix ms, may be null/0
@@ -69,10 +72,12 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 		return out, nil
 	}
 
+	// Resolve sessions directory for transcript file access.
+	sessionsDir := resolveSessionsDir()
+
 	sessions := make([]SessionInfo, 0, len(result.Sessions))
 	now := time.Now()
 	for i, sess := range result.Sessions {
-		// Sequential numbered label: "会话 #1", "会话 #2", ...
 		label := fmt.Sprintf("会话 #%d", i+1)
 
 		lastActive := ""
@@ -87,10 +92,10 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 			shortTime = "—"
 		}
 
-		// Preview: show model if available (for internal reference, not displayed by default).
+		// Preview: read first user message from JSONL transcript.
 		preview := ""
-		if sess.Model != "" {
-			preview = sess.Model
+		if sess.SessionId != "" && sessionsDir != "" {
+			preview = readSessionPreview(sessionsDir, sess.SessionId)
 		}
 
 		sessions = append(sessions, SessionInfo{
@@ -105,7 +110,6 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 
 	s.mu.Lock()
 	s.sessions = sessions
-	// Auto-set activeKey to first real session if current is stale.
 	if len(sessions) > 0 {
 		found := false
 		for _, sess := range sessions {
@@ -155,18 +159,127 @@ func (s *MemSessionStore) SetActiveKey(key string) {
 }
 
 // ============================================================================
+// Transcript preview — reads first user message from JSONL
+// ============================================================================
+
+// resolveSessionsDir returns the OpenClaw sessions directory path.
+func resolveSessionsDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".openclaw", "agents", "main", "sessions")
+}
+
+// readSessionPreview reads the first user message from a session JSONL transcript.
+// Returns the first 60 chars of the message text, or "" if unavailable.
+func readSessionPreview(sessionsDir, sessionId string) string {
+	path := filepath.Join(sessionsDir, sessionId+".jsonl")
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	// Increase buffer for potentially long lines.
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+
+		// Parse the JSON line.
+		var entry struct {
+			Type    string `json:"type"`
+			Message struct {
+				Role    string `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+
+		// Skip session header line.
+		if entry.Type == "session" {
+			continue
+		}
+
+		// Only interested in user messages.
+		if entry.Message.Role != "user" {
+			continue
+		}
+
+		// Extract text from content (handles both string and array formats).
+		text := extractMessageText(entry.Message.Content)
+		if text == "" {
+			continue
+		}
+
+		// Skip trivial messages (e.g. "hi", "hello", test messages).
+		if len([]rune(text)) < 8 {
+			continue
+		}
+
+		return truncateText(text, 60)
+	}
+
+	return ""
+}
+
+// extractMessageText extracts human-readable text from OpenClaw message content.
+// Content can be a plain string or an array of content blocks like:
+// [{"type":"text","text":"hello"},{"type":"tool_use",...}]
+func extractMessageText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+
+	// Try plain string first.
+	var textStr string
+	if err := json.Unmarshal(raw, &textStr); err == nil && textStr != "" {
+		return textStr
+	}
+
+	// Try content block array.
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal(raw, &blocks); err == nil {
+		for _, b := range blocks {
+			if b.Type == "text" && b.Text != "" {
+				return b.Text
+			}
+		}
+	}
+
+	return ""
+}
+
+// truncateText truncates text to maxLen runes, appending "..." if truncated.
+func truncateText(s string, maxLen int) string {
+	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
+	runes := []rune(s)
+	if len(runes) <= maxLen {
+		return s
+	}
+	return string(runes[:maxLen]) + "…"
+}
+
+// ============================================================================
 // Session key → human-readable label
 // ============================================================================
 
-// sessionLabel derives a human-readable display name from a session key.
-// Handles common OpenClaw session key patterns.
 func sessionLabel(key string) string {
 	switch {
 	case key == "main":
 		return "默认会话"
 
 	case strings.HasPrefix(key, "agent:"):
-		// agent:<agentId>:<provider>:<rest...>
 		parts := strings.SplitN(key, ":", 4)
 		agentID := ""
 		provider := ""
@@ -185,7 +298,6 @@ func sessionLabel(key string) string {
 		return key
 
 	case strings.HasPrefix(key, "dm:"):
-		// dm:<peerId>
 		parts := strings.SplitN(key, ":", 2)
 		if len(parts) >= 2 && parts[1] != "" {
 			return "💬 " + parts[1]
@@ -201,7 +313,6 @@ func sessionLabel(key string) string {
 		return "🔧 " + label
 
 	case strings.Contains(key, "#"):
-		// Channel-style: slock:#general
 		parts := strings.SplitN(key, "#", 2)
 		if len(parts) >= 2 {
 			return "#" + parts[1]
@@ -209,10 +320,8 @@ func sessionLabel(key string) string {
 		return key
 
 	default:
-		// Generic: use last meaningful segment
 		if strings.Contains(key, ":") {
 			parts := strings.Split(key, ":")
-			// Try the last segment that isn't a UUID
 			for i := len(parts) - 1; i >= 0; i-- {
 				seg := parts[i]
 				if !looksLikeUUID(seg) && seg != "" {
@@ -224,14 +333,12 @@ func sessionLabel(key string) string {
 	}
 }
 
-// looksLikeUUID checks if a string looks like a UUID (8-4-4-4-12 hex).
 func looksLikeUUID(s string) bool {
 	return len(s) >= 32 && len(s) <= 36 &&
 		strings.Count(s, "-") >= 3 &&
 		len(s) > 20
 }
 
-// formatRelativeTime formats a timestamp as a human-readable relative time.
 func formatRelativeTime(t, now time.Time) string {
 	diff := now.Sub(t)
 	switch {

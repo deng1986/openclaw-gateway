@@ -2,8 +2,10 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -78,6 +80,11 @@ func Load() (*Config, error) {
 		RedisTimeout:          3 * time.Second,
 	}
 
+	// Fallback: read token from OpenClaw config file if not set via env.
+	if cfg.OpenClawGatewayToken == "" {
+		cfg.OpenClawGatewayToken = readOpenClawGatewayToken()
+	}
+
 	if err := cfg.validate(); err != nil {
 		return nil, err
 	}
@@ -109,6 +116,40 @@ func (c *Config) PGDSN() string {
 		"host=%s port=%d user=%s password=%s dbname=%s sslmode=%s",
 		c.PGHost, c.PGPort, c.PGUser, c.PGPassword, c.PGDatabase, c.PGSSLMode,
 	)
+}
+
+// readOpenClawGatewayToken reads gateway.auth.token from OpenClaw config file.
+// Searches standard locations: $OPENCLAW_CONFIG_DIR/openclaw.json, ~/.openclaw/openclaw.json.
+func readOpenClawGatewayToken() string {
+	paths := []string{}
+	if dir := os.Getenv("OPENCLAW_CONFIG_DIR"); dir != "" {
+		paths = append(paths, filepath.Join(dir, "openclaw.json"))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".openclaw", "openclaw.json"))
+		paths = append(paths, filepath.Join(home, ".openclaw-test", "openclaw.json"))
+	}
+
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var cfg struct {
+			Gateway struct {
+				Auth struct {
+					Token string `json:"token"`
+				} `json:"auth"`
+			} `json:"gateway"`
+		}
+		if err := json.Unmarshal(data, &cfg); err != nil {
+			continue
+		}
+		if cfg.Gateway.Auth.Token != "" {
+			return cfg.Gateway.Auth.Token
+		}
+	}
+	return ""
 }
 
 func getEnv(key, fallback string) string {

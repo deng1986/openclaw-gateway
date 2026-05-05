@@ -1,6 +1,6 @@
 // Package feishu — Event dispatcher for WebSocket events.
 //
-// The dispatcher wraps WSClient (@Li's WebSocket connection manager) and
+// The dispatcher wraps SDKWSClient (@Li's WebSocket connection manager) and
 // bridges it with the server's business logic. It registers typed handler
 // callbacks and routes events:
 //
@@ -13,7 +13,7 @@
 //
 // Architecture:
 //
-//	Feishu WS → WSClient (@Li) → EventDispatcher (this file)
+//	Feishu WS → SDKWSClient (@Li) → EventDispatcher (this file)
 //	                                ├─ onMessage  → server.sendMessage
 //	                                ├─ onCommand  → server.handleCommand
 //	                                └─ onCardAction → server.dispatchCardAction
@@ -130,7 +130,7 @@ func ParseCommand(text string) ParsedCommand {
 // Event dispatcher
 // ============================================================================
 
-// EventDispatcher wraps WSClient and routes events to typed handlers.
+// EventDispatcher wraps SDKWSClient and routes events to typed handlers.
 //
 // Usage:
 //
@@ -144,35 +144,35 @@ func ParseCommand(text string) ParsedCommand {
 //	dispatcher.OnCardAction(func(ctx, cb *FeishuCardCallback) error {
 //	    return server.dispatchCardAction(ctx, cb)
 //	})
-//	// WSClient.Start() is called separately by the server.
+//	// SDKWSClient.Start() is called separately by the server.
 type EventDispatcher struct {
-	client      *WSClient
+	client      *SDKWSClient
 	textHandler TextMessageHandler
 	cardHandler CardActionHandler
 	cmdHandler  CommandHandler
 }
 
-// NewEventDispatcher creates a new EventDispatcher wrapping the given WSClient.
-// It registers internal callbacks on the WSClient that route events to the
+// NewEventDispatcher creates a new EventDispatcher wrapping the given SDKWSClient.
+// It registers internal callbacks on the SDKWSClient that route events to the
 // public handler setters.
-func NewEventDispatcher(client *WSClient) *EventDispatcher {
+func NewEventDispatcher(client *SDKWSClient) *EventDispatcher {
 	d := &EventDispatcher{client: client}
 	client.SetHandlers(
 		d.handleMessage,
-		d.handleCard,
 		d.handleCommand,
+		d.handleCard,
 	)
 	return d
 }
 
 // OnTextMessage sets the handler for text message events (non-command).
-// Must be called before WSClient.Start().
+// Must be called before SDKWSClient.Start().
 func (d *EventDispatcher) OnTextMessage(h TextMessageHandler) {
 	d.textHandler = h
 }
 
 // OnCardAction sets the handler for card action events.
-// Must be called before WSClient.Start().
+// Must be called before SDKWSClient.Start().
 func (d *EventDispatcher) OnCardAction(h CardActionHandler) {
 	d.cardHandler = h
 }
@@ -180,16 +180,16 @@ func (d *EventDispatcher) OnCardAction(h CardActionHandler) {
 // OnCommand sets the handler for text command events (messages starting with /).
 // When set, commands are routed here instead of to TextMessageHandler.
 // When not set, commands fall through to TextMessageHandler.
-// Must be called before WSClient.Start().
+// Must be called before SDKWSClient.Start().
 func (d *EventDispatcher) OnCommand(h CommandHandler) {
 	d.cmdHandler = h
 }
 
 // ============================================================================
-// Internal callbacks (registered with WSClient.SetHandlers)
+// Internal callbacks (registered with SDKWSClient.SetHandlers)
 // ============================================================================
 
-// handleMessage is the WSClient.onMessage callback.
+// handleMessage is the SDKWSClient.onMessage callback.
 // Routes to TextMessageHandler if set.
 func (d *EventDispatcher) handleMessage(ctx context.Context, userID, content, sessionID string) {
 	log.Printf("[feishu-dispatcher] text message from=%s content=%s",
@@ -212,7 +212,7 @@ func (d *EventDispatcher) handleMessage(ctx context.Context, userID, content, se
 	}
 }
 
-// handleCard is the WSClient.onCardAction callback.
+// handleCard is the SDKWSClient.onCardAction callback.
 // Routes to CardActionHandler if set.
 func (d *EventDispatcher) handleCard(ctx context.Context, cb *FeishuCardCallback) {
 	log.Printf("[feishu-dispatcher] card action user=%s action=%s session=%s",
@@ -228,7 +228,7 @@ func (d *EventDispatcher) handleCard(ctx context.Context, cb *FeishuCardCallback
 	}
 }
 
-// handleCommand is the WSClient.onCommand callback.
+// handleCommand is the SDKWSClient.onCommand callback.
 // Routes to CommandHandler if set, otherwise falls through to TextMessageHandler.
 func (d *EventDispatcher) handleCommand(ctx context.Context, userID, cmd, args string) {
 	log.Printf("[feishu-dispatcher] command from=%s cmd=%s args=%s", userID, cmd, args)

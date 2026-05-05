@@ -228,12 +228,8 @@ func readSessionPreview(transcriptPath string) string {
 			continue
 		}
 
-		// Skip trivial messages (e.g. "hi", "hello", "reply pong", test messages).
-		if len([]rune(text)) < 10 {
-			continue
-		}
-
-		// Track the longest qualifying message (most informative preview).
+		// Track the longest user message as preview (most informative).
+		// No length threshold — even short messages can be meaningful.
 		if len([]rune(text)) > len([]rune(best)) {
 			best = text
 		}

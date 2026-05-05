@@ -291,17 +291,62 @@ func value(label, val string) simpleText {
 	return simpleText{Tag: "lark_md", Content: fmt.Sprintf("%s\n%s", label, val)}
 }
 
+// marshalSimpleCard returns the card JSON string in Feishu Message Card format.
+// The output is the card body only (no msg_type wrapper) — SendMessage wraps it
+// in receive_id + msg_type + content for POST /open-apis/im/v1/messages.
 func marshalSimpleCard(card simpleCard) string {
-	payload := struct {
-		MsgType string     `json:"msg_type"`
-		Card    simpleCard `json:"card"`
-	}{
-		MsgType: "interactive",
-		Card:    card,
+	// Build Feishu card JSON: {"config":{...},"header":{...},"elements":[...]}
+	feishuCard := map[string]interface{}{
+		"config": map[string]interface{}{
+			"wide_screen_mode": true,
+		},
 	}
-	b, err := json.Marshal(payload)
+	if card.Header != nil {
+		feishuCard["header"] = map[string]interface{}{
+			"title": map[string]interface{}{
+				"tag":     "plain_text",
+				"content": card.Header.Title,
+			},
+		}
+		if card.Header.Template != "" {
+			feishuCard["header"].(map[string]interface{})["template"] = card.Header.Template
+		}
+	}
+	elements := make([]map[string]interface{}, 0, len(card.Elements))
+	for _, el := range card.Elements {
+		e := map[string]interface{}{"tag": el.Tag}
+		if el.Text != nil {
+			if el.Tag == "note" {
+				e["elements"] = []map[string]interface{}{
+					{"tag": el.Text.Tag, "content": el.Text.Content},
+				}
+			} else {
+				e["text"] = map[string]interface{}{
+					"tag":     el.Text.Tag,
+					"content": el.Text.Content,
+				}
+			}
+		}
+		if len(el.Fields) > 0 {
+			fields := make([]map[string]interface{}, 0, len(el.Fields))
+			for _, f := range el.Fields {
+				fields = append(fields, map[string]interface{}{
+					"is_short": f.IsShort,
+					"text": map[string]interface{}{
+						"tag":     f.Text.Tag,
+						"content": f.Text.Content,
+					},
+				})
+			}
+			e["fields"] = fields
+		}
+		elements = append(elements, e)
+	}
+	feishuCard["elements"] = elements
+
+	b, err := json.Marshal(feishuCard)
 	if err != nil {
-		return `{"msg_type":"interactive","card":{"header":{"title":"Error","template":"red"},"elements":[{"tag":"div","text":{"tag":"lark_md","content":"卡片构建失败"}}]}}`
+		return `{"config":{"wide_screen_mode":true},"header":{"title":{"tag":"plain_text","content":"Error"},"template":"red"},"elements":[{"tag":"div","text":{"tag":"lark_md","content":"卡片构建失败"}}]}`
 	}
 	return string(b)
 }

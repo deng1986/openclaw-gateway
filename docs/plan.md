@@ -127,11 +127,56 @@ Phase 3 (6mo):    Multi-IM adapter (WeChat, DingTalk)
 Phase 4 (1yr):    Cross-instance session sharing, team sessions
 ```
 
-## 10. Open Issues & Decisions
+## 10. Test Environment Setup (Detailed)
+
+### Machine
+- **MBA13** (MacBook Air, stable, always-on)
+- Gateway: Go binary compiled from `~/ai/gateway/`
+- OpenClaw: upgraded to latest matching test environment
+
+### OpenClaw Version Alignment
+- Test environment OpenClaw: **v4.8** (per @baojun-deng)
+- Local MBA13 OpenClaw: currently v2026.2.26, needs upgrade
+- @baojun-deng will upgrade his local OpenClaw to latest, then deploy to test env
+- We align MBA13 OpenClaw to same version for testing
+
+### Environment Components
+
+| Component | How | Status |
+|-----------|-----|--------|
+| OpenClaw | Install/upgrade on MBA13 | ⚠️ Need v4.8 |
+| Gateway | `go build ./cmd/gateway/` | ✅ Ready |
+| PG + Redis | Docker Compose | ✅ Running |
+| Feishu Test Bot | `cli_a943b413c0e19bd9` | ✅ Configured |
+| Secret | In MBA13 `.env` | ⚠️ Need to verify |
+
+### Setup Steps
+1. Upgrade MBA13 OpenClaw to v4.8
+2. Start PG + Redis: `docker compose up -d`
+3. Build Gateway: `go build -o gateway ./cmd/gateway/`
+4. Configure `.env` with test bot credentials
+5. Start Gateway: `./gateway`
+6. Verify WS connection to Feishu
+7. Verify OpenClaw HTTP API reachable: `curl localhost:18789/health`
+8. Run 10-step test flow (Section 5)
+
+### Validation Checklist
+- [ ] Feishu WS handshake OK
+- [ ] `/help` returns command card
+- [ ] `/new test` creates session
+- [ ] `/list` shows sessions
+- [ ] `/switch test` switches session
+- [ ] `/search test` finds sessions
+- [ ] Normal message → OpenClaw responds
+- [ ] Gateway restart → auto-reconnect
+- [ ] OpenClaw restart → Gateway recovers
+
+## 11. Open Issues & Decisions
 
 | # | Issue | Status | Decision Needed |
 |---|-------|--------|----------------|
-| 1 | Test App Secret on MBA13 | ⚠️ | Need `cli_a943b413c0e19bd9` Secret |
-| 2 | 100-instance deployment tooling | ⚠️ | Ask boss: ansible/k8s/docker-compose? |
-| 3 | Production deployment machine | ⚠️ | MBP13 may shutdown; need stable host |
-| 4 | Migration from plugin direct → Gateway | Planned | 3-phase rollout above |
+| 1 | Test App Secret on MBA13 | ⚠️ | Need `cli_a943b413c0e19bd9` Secret on MBA13 |
+| 2 | OpenClaw v4.8 install on MBA13 | ⚠️ | @baojun-deng to provide upgrade method |
+| 3 | 100-instance deployment tooling | ⚠️ | Ask boss: ansible/k8s/docker-compose? |
+| 4 | Production deployment machine | ⚠️ | MBP13 may shutdown; need stable host |
+| 5 | Migration from plugin direct → Gateway | Planned | 3-phase rollout above |

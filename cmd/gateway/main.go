@@ -44,6 +44,10 @@ func main() {
 				return "", err
 			}
 			log.Printf("[gateway] forward reply: session=%s len=%d", key, len(reply))
+			// Send reply to user via Feishu REST API
+			if sendErr := wsClient.SendMessage(ctx, userID, reply); sendErr != nil {
+				log.Printf("[gateway] send error: %v", sendErr)
+			}
 			return reply, nil
 		})
 

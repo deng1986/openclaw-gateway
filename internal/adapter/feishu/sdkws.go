@@ -38,10 +38,16 @@ func (c *SDKWSClient) SendMessage(ctx context.Context, userID, content string) e
 		return fmt.Errorf("token: %w", err)
 	}
 
-	body, _ := json.Marshal(map[string]interface{}{
+	msgType := "interactive"
+	msgContent := content
+	if len(content) == 0 || content[0] != '{' {
+		msgType = "text"
+		msgContent = fmt.Sprintf(`{"text":%q}`, content)
+	}
+	body, _ := json.Marshal(map[string]string{
 		"receive_id": userID,
-		"msg_type":   "interactive",
-		"content":    content,
+		"msg_type":   msgType,
+		"content":    msgContent,
 	})
 
 	req, _ := http.NewRequestWithContext(ctx, "POST",

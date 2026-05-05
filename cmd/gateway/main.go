@@ -53,7 +53,15 @@ func main() {
 			if args == "" {
 				parsed = feishu.ParseCommand(cmd)
 			}
-			return cmdRouter.Handle(ctx, parsed)
+			reply, err := cmdRouter.Handle(ctx, parsed)
+			if err != nil {
+				return reply, err
+			}
+			// Send reply to user via Feishu REST API
+			if sendErr := wsClient.SendMessage(ctx, userID, reply); sendErr != nil {
+				log.Printf("[gateway] send error: %v", sendErr)
+			}
+			return reply, nil
 		})
 
 		go func() {

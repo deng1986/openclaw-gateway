@@ -1,9 +1,13 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
+	"net/http"
 
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
@@ -25,6 +29,67 @@ type SDKWSClient struct {
 // NewSDKWSClient creates a WS client using the official Lark Go SDK.
 func NewSDKWSClient(appID, appSecret string) *SDKWSClient {
 	return &SDKWSClient{appID: appID, appSecret: appSecret}
+}
+
+// SendMessage sends a card or text reply to a user via Feishu REST API.
+func (c *SDKWSClient) SendMessage(ctx context.Context, userID, content string) error {
+	token, err := c.getAccessToken()
+	if err != nil {
+		return fmt.Errorf("token: %w", err)
+	}
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"receive_id": userID,
+		"msg_type":   "interactive",
+		"content":    content,
+	})
+
+	req, _ := http.NewRequestWithContext(ctx, "POST",
+		"https://open.feishu.cn/open-apis/im/v1/messages?receive_id_type=open_id",
+		bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("send: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	log.Printf("[sdk-ws] send: user=%s status=%d body=%s", userID, resp.StatusCode, truncateForLog(string(respBody), 100))
+	return nil
+}
+
+// getAccessToken returns a tenant access token.
+func (c *SDKWSClient) getAccessToken() (string, error) {
+	body, _ := json.Marshal(map[string]string{
+		"app_id":     c.appID,
+		"app_secret": c.appSecret,
+	})
+
+	resp, err := http.Post(
+		"https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
+		"application/json",
+		bytes.NewReader(body),
+	)
+	if err != nil {
+		return "", fmt.Errorf("token request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, _ := io.ReadAll(resp.Body)
+	var result struct {
+		Code              int    `json:"code"`
+		TenantAccessToken string `json:"tenant_access_token"`
+	}
+	if err := json.Unmarshal(respBody, &result); err != nil {
+		return "", err
+	}
+	if result.Code != 0 {
+		return "", fmt.Errorf("token error: code=%d", result.Code)
+	}
+	return result.TenantAccessToken, nil
 }
 
 // SetHandlers registers callbacks.

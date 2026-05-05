@@ -158,6 +158,7 @@ func main() {
 		var req struct {
 			User string `json:"user"`
 			Text string `json:"text"`
+			Key  string `json:"key"` // optional session key override
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -173,7 +174,10 @@ func main() {
 		if parsed.Type == feishu.CmdGw {
 			reply, err = cmdRouter.Handle(r.Context(), parsed)
 		} else {
-			key := store.GetActiveKey()
+			key := req.Key
+			if key == "" {
+				key = store.GetActiveKey()
+			}
 			reply, err = forwardClient.Forward(r.Context(), key, req.Text)
 		}
 

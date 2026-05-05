@@ -65,9 +65,7 @@ type CommandHandler func(ctx context.Context, userID, cmd, args string) (reply s
 type CommandType string
 
 const (
-	CmdList    CommandType = "list"
-	CmdSwitch  CommandType = "switch"
-	CmdSearch  CommandType = "search"
+	CmdGw      CommandType = "gw" // /gw — Gateway subcommands
 	CmdUnknown CommandType = ""
 )
 
@@ -80,16 +78,16 @@ type ParsedCommand struct {
 }
 
 // ParseCommand parses a text message into a command.
-// Only Gateway-unique commands are recognized here. OpenClaw built-in commands
+// Only the Gateway /gw prefix is recognized here. OpenClaw built-in commands
 // (/new, /help, /reset, /status, /compact, /stop, /clear, /focus, /model,
 // /think, /verbose, /fast, /export, /usage, /skill, /agents, /kill, /steer)
 // are NOT intercepted and pass through to OpenClaw.
 //
-// Gateway commands:
+// Gateway subcommands (under /gw):
 //
-//	/list                  → list recent sessions
-//	/switch <keyword>      → switch to session by name (fuzzy match)
-//	/search <keyword>      → search sessions by keyword
+//	/gw list              → list recent sessions
+//	/gw switch <keyword>  → switch to session by name (fuzzy match)
+//	/gw search <keyword>  → search sessions by keyword
 func ParseCommand(text string) ParsedCommand {
 	text = strings.TrimSpace(text)
 	if !strings.HasPrefix(text, "/") {
@@ -105,19 +103,15 @@ func ParseCommand(text string) ParsedCommand {
 
 	var cmdType CommandType
 	switch cmd {
-	case "list":
-		cmdType = CmdList
-	case "switch":
-		cmdType = CmdSwitch
-	case "search":
-		cmdType = CmdSearch
+	case "gw":
+		cmdType = CmdGw
 	default:
 		cmdType = CmdUnknown
 	}
 
 	return ParsedCommand{
 		Type:      cmdType,
-		Args:      args,
+		Args:      args, // subcommand + args, e.g. "switch 营销" or "list"
 		RawText:   text,
 		IsCommand: true,
 	}

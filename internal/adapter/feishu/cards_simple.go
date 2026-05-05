@@ -2,7 +2,7 @@
 //
 // Unlike card.go (which builds button-interaction cards requiring HTTP callbacks),
 // these cards are pure display content — they show information without interactive
-// buttons. The user interacts through text commands (/list, /switch, etc.).
+// buttons. The user interacts through text commands (/gw list, /gw switch, etc.).
 //
 // Each function returns a JSON string suitable for sending via Feishu REST API:
 //
@@ -19,7 +19,7 @@ import (
 // Card builders — one per command
 // ============================================================================
 
-// BuildSessionListSimpleCard builds the /list result card.
+// BuildSessionListSimpleCard builds the /gw list result card.
 // Highlights the active session with a marker.
 func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string {
 	if len(sessions) == 0 {
@@ -74,7 +74,7 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 	// Footer hint.
 	elements = append(elements, simpleElement{
 		Tag:  "note",
-		Text: s("/switch 关键词 切换 · /search 关键词 搜索 · /list 列出全部"),
+		Text: s("/gw switch 关键词 切换 · /gw search 关键词 搜索 · /gw list 列出全部"),
 	})
 
 	headerTitle := fmt.Sprintf("会话列表 (共 %d 个)", total)
@@ -101,7 +101,7 @@ func BuildSwitchConfirmCard(sess SessionInfo) string {
 				{IsShort: true, Text: value("**最后活动**", sess.LastActive)},
 			}},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("接下来的对话将在此会话上下文中进行。用 /list 查看所有会话。")},
+			{Tag: "note", Text: s("接下来的对话将在此会话上下文中进行。用 /gw list 查看所有会话。")},
 		},
 	})
 }
@@ -123,7 +123,7 @@ func BuildSwitchMultipleCard(keyword string, matches []SessionInfo) string {
 
 	elements = append(elements,
 		simpleElement{Tag: "hr"},
-		simpleElement{Tag: "note", Text: s("请输入更精确的关键词重新切换，或 /list 查看全部")},
+		simpleElement{Tag: "note", Text: s("请输入更精确的关键词重新切换，或 /gw list 查看全部")},
 	)
 
 	return marshalSimpleCard(simpleCard{
@@ -145,7 +145,7 @@ func BuildNoMatchCard(keyword string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(fmt.Sprintf("没有找到匹配 \"%s\" 的会话。", keyword))},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("用 /list 查看所有会话 · /search 关键词 搜索会话")},
+			{Tag: "note", Text: s("用 /gw list 查看所有会话 · /gw search 关键词 搜索会话")},
 		},
 	})
 }
@@ -165,7 +165,7 @@ func BuildSearchResultCard(keyword string, matches []SessionInfo) string {
 
 	elements = append(elements,
 		simpleElement{Tag: "hr"},
-		simpleElement{Tag: "note", Text: s("用 /switch 名称 切换到目标会话")},
+		simpleElement{Tag: "note", Text: s("用 /gw switch 名称 切换到目标会话")},
 	)
 
 	return marshalSimpleCard(simpleCard{
@@ -184,7 +184,7 @@ func BuildUnknownCommandCard(rawText string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(fmt.Sprintf("无法识别命令: %s", rawText))},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("输入 /list 查看所有会话")},
+			{Tag: "note", Text: s("输入 /gw list 查看所有会话")},
 		},
 	})
 }
@@ -200,7 +200,7 @@ func BuildErrorCard(message string) string {
 		Elements: []simpleElement{
 			{Tag: "div", Text: s(message)},
 			{Tag: "hr"},
-			{Tag: "note", Text: s("输入 /list 查看所有会话")},
+			{Tag: "note", Text: s("输入 /gw list 查看所有会话")},
 		},
 	})
 }

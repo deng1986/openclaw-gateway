@@ -59,7 +59,7 @@ func main() {
 			// /compact, /stop, /clear, /focus, /model, /think, /verbose,
 			// /fast, /export, /usage, /skill, /agents, /kill, /steer)
 			// are not intercepted — they pass through as text messages.
-			if parsed.Type == feishu.CmdUnknown {
+			if parsed.Type != feishu.CmdGw {
 				fullText := cmd
 				if args != "" {
 					fullText += " " + args
@@ -78,7 +78,7 @@ func main() {
 				return "", nil
 			}
 
-			// Gateway commands: /list, /switch, /search.
+			// Gateway commands: /gw list, /gw switch, /gw search.
 			reply, err := cmdRouter.Handle(ctx, parsed)
 			if err != nil {
 				return reply, err

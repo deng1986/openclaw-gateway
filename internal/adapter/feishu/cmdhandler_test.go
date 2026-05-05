@@ -15,14 +15,14 @@ func newTestRouter() *CommandRouter {
 	return NewCommandRouter(NewMemSessionStore())
 }
 
-// TestE2E_List verifies /list with 3 pre-seeded sessions.
+// TestE2E_List verifies /gw list with 3 pre-seeded sessions.
 func TestE2E_List(t *testing.T) {
 	router := newTestRouter()
-	cmd := ParseCommand("/list")
+	cmd := ParseCommand("/gw list")
 
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /list: %v", err)
+		t.Fatalf("handle /gw list: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
@@ -58,14 +58,14 @@ func TestE2E_List(t *testing.T) {
 	}
 }
 
-// TestE2E_Switch_SingleMatch simulates /switch matching exactly one session.
+// TestE2E_Switch_SingleMatch simulates /gw switch matching exactly one session.
 func TestE2E_Switch_SingleMatch(t *testing.T) {
 	router := newTestRouter()
-	cmd := ParseCommand("/switch 营销")
+	cmd := ParseCommand("/gw switch 营销")
 
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /switch 营销: %v", err)
+		t.Fatalf("handle /gw switch 营销: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
@@ -83,20 +83,20 @@ func TestE2E_Switch_SingleMatch(t *testing.T) {
 	}
 }
 
-// TestE2E_Switch_NoMatch simulates /switch with no matching session.
+// TestE2E_Switch_NoMatch simulates /gw switch with no matching session.
 func TestE2E_Switch_NoMatch(t *testing.T) {
 	router := newTestRouter()
-	cmd := ParseCommand("/switch xyznotfound")
+	cmd := ParseCommand("/gw switch xyznotfound")
 
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /switch xyznotfound: %v", err)
+		t.Fatalf("handle /gw switch xyznotfound: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
-	assertHeader(t, card, "未找到匹配会话", "red")
+	assertHeader(t, card, "未找到", "red")
 
-	found := findTextInCard(t, card, "未找到包含")
+	found := findTextInCard(t, card, "没有找到匹配")
 	if !found {
 		t.Error("no-match card should contain guidance text")
 	}
@@ -107,34 +107,34 @@ func TestE2E_Switch_NoMatch(t *testing.T) {
 	}
 }
 
-// TestE2E_Switch_MultipleMatch simulates /switch with ambiguous keyword.
+// TestE2E_Switch_MultipleMatch simulates /gw switch with ambiguous keyword.
 func TestE2E_Switch_MultipleMatch(t *testing.T) {
 	router := newTestRouter()
 	// "sess" appears in all session keys — should produce multiple match card
-	cmd := ParseCommand("/switch sess")
+	cmd := ParseCommand("/gw switch sess")
 
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /switch sess: %v", err)
+		t.Fatalf("handle /gw switch sess: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
-	assertHeader(t, card, "匹配多个会话", "yellow")
+	assertHeader(t, card, "匹配到多个会话", "yellow")
 }
 
-// TestE2E_Search verifies /search finds sessions by keyword.
+// TestE2E_Search verifies /gw search finds sessions by keyword.
 func TestE2E_Search(t *testing.T) {
 	router := newTestRouter()
 
 	// Search for "迁移"
-	cmd := ParseCommand("/search 迁移")
+	cmd := ParseCommand("/gw search 迁移")
 	cardJSON, err := router.Handle(context.Background(), cmd)
 	if err != nil {
-		t.Fatalf("handle /search 迁移: %v", err)
+		t.Fatalf("handle /gw search 迁移: %v", err)
 	}
 
 	card := parseFeishuCard(t, cardJSON)
-	assertHeader(t, card, "搜索结果", "")
+	assertHeader(t, card, "\"迁移\" — 找到 1 个会话", "")
 
 	foundDB := findTextInCard(t, card, "数据库迁移方案")
 	if !foundDB {
@@ -142,13 +142,13 @@ func TestE2E_Search(t *testing.T) {
 	}
 
 	// Search for something that doesn't exist
-	cmd2 := ParseCommand("/search nonexistent12345")
+	cmd2 := ParseCommand("/gw search nonexistent12345")
 	cardJSON2, err := router.Handle(context.Background(), cmd2)
 	if err != nil {
-		t.Fatalf("handle /search nonexistent: %v", err)
+		t.Fatalf("handle /gw search nonexistent: %v", err)
 	}
 	card2 := parseFeishuCard(t, cardJSON2)
-	assertHeader(t, card2, "未找到匹配会话", "red")
+	assertHeader(t, card2, "未找到", "red")
 }
 
 // TestE2E_UnknownCommand verifies unknown commands produce help guidance.
@@ -164,9 +164,9 @@ func TestE2E_UnknownCommand(t *testing.T) {
 	card := parseFeishuCard(t, cardJSON)
 	assertHeader(t, card, "未知命令", "yellow")
 
-	found := findTextInCard(t, card, "/list")
+	found := findTextInCard(t, card, "/gw list")
 	if !found {
-		t.Error("unknown command card should suggest /list")
+		t.Error("unknown command card should suggest /gw list")
 	}
 }
 
@@ -258,14 +258,21 @@ func TestParseCommand_AllCommands(t *testing.T) {
 		wantType CommandType
 		wantArgs string
 	}{
-		{"/list", CmdList, ""},
-		{"/switch 营销", CmdSwitch, "营销"},
-		{"/search 数据库", CmdSearch, "数据库"},
+		// Gateway /gw subcommands
+		{"/gw list", CmdGw, "list"},
+		{"/gw switch 营销", CmdGw, "switch 营销"},
+		{"/gw search 数据库", CmdGw, "search 数据库"},
+		{"/gw", CmdGw, ""},
+		{"/GW list", CmdGw, "list"}, // case insensitive
+
+		// Non-Gateway commands → OpenClaw
 		{"普通消息", CmdUnknown, ""},
-		{"/help", CmdUnknown, ""},         // /help is OpenClaw's command, not Gateway's
-		{"/new test", CmdUnknown, "test"}, // /new is OpenClaw's command, not Gateway's
-		{"/List", CmdList, ""},            // case insensitive
-		{"/SwItCh test", CmdSwitch, "test"},
+		{"/help", CmdUnknown, ""},
+		{"/new test", CmdUnknown, "test"},
+		{"/list", CmdUnknown, ""},     // bare /list not intercepted (must be /gw list)
+		{"/switch x", CmdUnknown, "x"}, // bare /switch not intercepted
+		{"/search y", CmdUnknown, "y"}, // bare /search not intercepted
+		{"/foobar", CmdUnknown, ""},    // unknown command
 	}
 
 	for _, tt := range tests {

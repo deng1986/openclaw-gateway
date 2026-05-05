@@ -5,11 +5,11 @@
 //	SDK WS event → ParseCommand() → CommandRouter.Handle() → OpenClaw HTTP API
 //	                                                       → Card JSON response
 //
-// Commands (only Gateway-unique; OpenClaw handles the rest):
+// Commands (under /gw prefix; OpenClaw handles the rest):
 //
-//	/list              → GET OpenClaw sessions → session list card
-//	/switch <keyword>  → fuzzy-match session name → switch confirmation card
-//	/search <keyword>  → keyword-match sessions → search result card
+//	/gw list              → GET OpenClaw sessions → session list card
+//	/gw switch <keyword>  → fuzzy-match session name → switch confirmation card
+//	/gw search <keyword>  → keyword-match sessions → search result card
 //
 // Session key management:
 //   - Active session key cached in memory (volatile, re-reads from OpenClaw on restart)
@@ -85,17 +85,46 @@ func (r *CommandRouter) Handle(ctx context.Context, cmd ParsedCommand) (cardJSON
 	}
 
 	switch cmd.Type {
-	case CmdList:
-		return r.handleList(ctx)
-	case CmdSwitch:
-		return r.handleSwitch(ctx, cmd.Args)
-	case CmdSearch:
-		return r.handleSearch(ctx, cmd.Args)
+	case CmdGw:
+		return r.handleGw(ctx, cmd.Args, cmd.RawText)
 	case CmdUnknown:
 		return r.handleUnknown(cmd.RawText)
 	default:
 		return r.handleUnknown(cmd.RawText)
 	}
+}
+
+// handleGw dispatches /gw subcommands.
+// args is everything after "/gw ", e.g. "list" or "switch 营销".
+func (r *CommandRouter) handleGw(ctx context.Context, args, rawText string) (string, error) {
+	subcmd, remain := parseSubCommand(args)
+	switch subcmd {
+	case "list":
+		return r.handleList(ctx)
+	case "switch":
+		return r.handleSwitch(ctx, remain)
+	case "search":
+		return r.handleSearch(ctx, remain)
+	default:
+		return r.handleUnknown(rawText)
+	}
+}
+
+// parseSubCommand splits "/gw <subcmd> [args...]".
+// Returns (subcommand, remaining-args).
+// Example: "switch 营销报告" → ("switch", "营销报告")
+// Example: "list" → ("list", "")
+func parseSubCommand(args string) (subcmd, remain string) {
+	args = strings.TrimSpace(args)
+	if args == "" {
+		return "", ""
+	}
+	parts := strings.SplitN(args, " ", 2)
+	subcmd = strings.ToLower(parts[0])
+	if len(parts) > 1 {
+		remain = strings.TrimSpace(parts[1])
+	}
+	return subcmd, remain
 }
 
 // ============================================================================

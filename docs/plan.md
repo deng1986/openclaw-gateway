@@ -171,7 +171,76 @@ Phase 4 (1yr):    Cross-instance session sharing, team sessions
 - [ ] Gateway restart → auto-reconnect
 - [ ] OpenClaw restart → Gateway recovers
 
-## 11. Open Issues & Decisions
+## 11. Test Cases
+
+### Category A: WS Connection
+
+| # | Test Case | Steps | Expected |
+|---|-----------|-------|----------|
+| A1 | WS handshake | Start Gateway with test App ID/Secret | Log: "ws connected" |
+| A2 | WS auto-reconnect | Kill Feishu WS connection | Gateway reconnects within 30s |
+| A3 | Invalid credentials | Start with wrong Secret | Log: "auth failed", Gateway exits |
+| A4 | Token refresh | Let token expire (2h) | Gateway auto-refreshes, no message loss |
+
+### Category B: Command Processing
+
+| # | Command | Input | Expected |
+|---|---------|-------|----------|
+| B1 | `/help` | — | Returns help card with 5 commands |
+| B2 | `/new 测试` | session name | Creates session, returns confirm card |
+| B3 | `/new` (no name) | — | Returns error card: "请提供会话名称" |
+| B4 | `/list` | — | Returns session list card |
+| B5 | `/list` (no sessions) | — | Returns "暂无会话" card |
+| B6 | `/switch 测试` | exact match | Switches, returns confirm card |
+| B7 | `/switch 测` | partial match | Returns matched session card |
+| B8 | `/switch xxx` | no match | Returns "未找到" error card |
+| B9 | `/search 测试` | keyword | Returns matching sessions card |
+| B10 | `/search xyz` | no match | Returns "无结果" card |
+
+### Category C: Message Passthrough
+
+| # | Test Case | Steps | Expected |
+|---|-----------|-------|----------|
+| C1 | Normal text message | Send "你好" | OpenClaw responds normally |
+| C2 | Message after /switch | /switch → send message | Response uses switched session context |
+| C3 | Long message | Send 1000-char message | Forwarded intact to OpenClaw |
+| C4 | Special characters | Send emoji, markdown | Forwarded intact |
+| C5 | Rapid messages | Send 5 messages quickly | All forwarded, no drops |
+
+### Category D: Error Handling
+
+| # | Scenario | Expected |
+|---|----------|----------|
+| D1 | OpenClaw unreachable | Gateway returns error card |
+| D2 | OpenClaw returns 500 | Gateway returns error card with details |
+| D3 | OpenClaw slow (>30s) | Gateway returns timeout card |
+| D4 | Feishu send fails | Gateway logs error, retries |
+| D5 | Concurrent /list + messages | No race condition, both complete |
+
+### Category E: Session State
+
+| # | Test Case | Expected |
+|---|-----------|----------|
+| E1 | /switch persists across messages | Subsequent messages use new session |
+| E2 | /switch persists across Gateway restart | Session key recoverable from OpenClaw |
+| E3 | Multiple /switch in sequence | Each switch takes effect immediately |
+| E4 | /new then /switch back | Can return to previous session |
+
+### Category F: Card Rendering
+
+| # | Card | Validation |
+|---|------|-----------|
+| F1 | Help card | 5 commands listed, formatting correct |
+| F2 | List card (with sessions) | Names, dates, counts displayed |
+| F3 | List card (empty) | "暂无会话" shown |
+| F4 | Switch confirm card | Session name, ID, message count |
+| F5 | Switch error card | "未找到" with suggestions |
+| F6 | New session card | Session name, ID, creation time |
+| F7 | Search results card | Matching sessions with previews |
+
+**Total: 35 test cases across 6 categories**
+
+## 12. Open Issues & Decisions
 
 | # | Issue | Status | Decision Needed |
 |---|-------|--------|----------------|

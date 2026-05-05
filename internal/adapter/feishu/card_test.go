@@ -413,6 +413,195 @@ func TestMustMarshalActionValue_Roundtrip(t *testing.T) {
 }
 
 // ============================================================================
+// DetectEventType tests (V1 + V2 format support)
+// ============================================================================
+
+func TestDetectEventType_V2Format(t *testing.T) {
+	body := `{
+		"schema": "2.0",
+		"header": {
+			"event_id": "evt-001",
+			"event_type": "im.message.receive_v1",
+			"token": "xxx"
+		},
+		"event": {}
+	}`
+	got := DetectEventType([]byte(body))
+	if got != "im.message.receive_v1" {
+		t.Errorf("expected im.message.receive_v1, got %q", got)
+	}
+}
+
+func TestDetectEventType_V1Format(t *testing.T) {
+	body := `{"type":"url_verification","challenge":"xxx","token":"yyy"}`
+	got := DetectEventType([]byte(body))
+	if got != "url_verification" {
+		t.Errorf("expected url_verification, got %q", got)
+	}
+}
+
+func TestDetectEventType_V1EventCallback(t *testing.T) {
+	body := `{"type":"event_callback","event":{}}`
+	got := DetectEventType([]byte(body))
+	if got != "event_callback" {
+		t.Errorf("expected event_callback, got %q", got)
+	}
+}
+
+func TestDetectEventType_NoMatch(t *testing.T) {
+	body := `{"user_id":"u1","action":{"value":"{}"}}`
+	got := DetectEventType([]byte(body))
+	if got != "" {
+		t.Errorf("expected empty, got %q", got)
+	}
+}
+
+func TestDetectEventType_InvalidJSON(t *testing.T) {
+	got := DetectEventType([]byte(`{not json`))
+	if got != "" {
+		t.Errorf("expected empty for invalid JSON, got %q", got)
+	}
+}
+
+// ============================================================================
+// ParseMessageEvent tests
+// ============================================================================
+
+func TestParseMessageEvent_Valid(t *testing.T) {
+	body := []byte(`{
+		"schema": "2.0",
+		"header": {"event_type": "im.message.receive_v1"},
+		"event": {
+			"sender": {
+				"sender_id": {
+					"user_id": "user-abc",
+					"open_id": "ou-xyz"
+				}
+			},
+			"message": {
+				"message_id": "msg-001",
+				"chat_id": "chat-002",
+				"content": "{\"text\":\"你好，世界\"}"
+			}
+		}
+	}`)
+
+	ev, err := ParseMessageEvent(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ev.UserID != "user-abc" {
+		t.Errorf("expected user-abc, got %s", ev.UserID)
+	}
+	if ev.Content != "你好，世界" {
+		t.Errorf("expected '你好，世界', got %q", ev.Content)
+	}
+	if ev.MessageID != "msg-001" {
+		t.Errorf("expected msg-001, got %s", ev.MessageID)
+	}
+	if ev.ChatID != "chat-002" {
+		t.Errorf("expected chat-002, got %s", ev.ChatID)
+	}
+}
+
+func TestParseMessageEvent_OpenIDFallback(t *testing.T) {
+	body := []byte(`{
+		"schema": "2.0",
+		"header": {"event_type": "im.message.receive_v1"},
+		"event": {
+			"sender": {
+				"sender_id": {
+					"open_id": "ou-fallback"
+				}
+			},
+			"message": {
+				"message_id": "msg-002",
+				"chat_id": "chat-003",
+				"content": "{\"text\":\"hello\"}"
+			}
+		}
+	}`)
+
+	ev, err := ParseMessageEvent(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ev.UserID != "ou-fallback" {
+		t.Errorf("expected ou-fallback, got %s", ev.UserID)
+	}
+}
+
+func TestParseMessageEvent_NoUserID(t *testing.T) {
+	body := []byte(`{
+		"schema": "2.0",
+		"header": {"event_type": "im.message.receive_v1"},
+		"event": {
+			"sender": {"sender_id": {}},
+			"message": {
+				"message_id": "msg-003",
+				"chat_id": "chat-004",
+				"content": "{\"text\":\"hi\"}"
+			}
+		}
+	}`)
+
+	_, err := ParseMessageEvent(body)
+	if err == nil {
+		t.Error("expected error when no user_id or open_id")
+	}
+}
+
+func TestParseMessageEvent_InvalidJSON(t *testing.T) {
+	_, err := ParseMessageEvent([]byte(`{not json`))
+	if err == nil {
+		t.Error("expected error for invalid JSON")
+	}
+}
+
+func TestParseMessageEvent_InvalidContentJSON(t *testing.T) {
+	body := []byte(`{
+		"schema": "2.0",
+		"header": {"event_type": "im.message.receive_v1"},
+		"event": {
+			"sender": {"sender_id": {"user_id": "u1"}},
+			"message": {
+				"message_id": "msg-004",
+				"chat_id": "chat-005",
+				"content": "{not json}"
+			}
+		}
+	}`)
+
+	_, err := ParseMessageEvent(body)
+	if err == nil {
+		t.Error("expected error for invalid content JSON")
+	}
+}
+
+func TestParseMessageEvent_CommandText(t *testing.T) {
+	body := []byte(`{
+		"schema": "2.0",
+		"header": {"event_type": "im.message.receive_v1"},
+		"event": {
+			"sender": {"sender_id": {"user_id": "user-cmd"}},
+			"message": {
+				"message_id": "msg-005",
+				"chat_id": "chat-006",
+				"content": "{\"text\":\"/new 测试会话\"}"
+			}
+		}
+	}`)
+
+	ev, err := ParseMessageEvent(body)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if ev.Content != "/new 测试会话" {
+		t.Errorf("expected '/new 测试会话', got %q", ev.Content)
+	}
+}
+
+// ============================================================================
 // Helpers
 // ============================================================================
 

@@ -12,9 +12,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -504,18 +506,105 @@ func parseInstances(raw string) []string {
 
 // ---- Feishu card callback handler ----
 
-// handleFeishuCallback processes card.action.trigger callbacks from Feishu.
-// Delegates to IMAdapter.HandleCardAction for the synchronous ACK + async pattern,
-// keeping the handler platform-agnostic (P1 fix).
+// handleFeishuCallback processes all Feishu HTTP callbacks.
+//
+// Routes:
+//
+//	url_verification      → URL challenge response (event subscription setup)
+//	im.message.receive_v1 → text message (command or chat) → handleCommand / OpenClaw
+//	card.action.trigger   → card button interaction → dispatchCardAction
+//
+// The body is read once and routed. Card actions are reconstructed via
+// io.NopCloser so the downstream HandleCardAction can re-read the body.
 func (s *server) handleFeishuCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 
-	s.adapter.HandleCardAction(w, r, func(ctx context.Context, cb *feishu.FeishuCardCallback) (*feishu.CardResponse, error) {
-		return s.dispatchCardAction(ctx, cb)
-	})
+	// Read body once for event type detection.
+	body, err := io.ReadAll(r.Body)
+	r.Body.Close()
+	if err != nil {
+		http.Error(w, `{"msg":"bad request"}`, http.StatusBadRequest)
+		return
+	}
+
+	switch feishu.DetectEventType(body) {
+	case "url_verification":
+		feishu.HandleURLVerification(w, body)
+		return
+	case "im.message.receive_v1":
+		s.handleFeishuMessageEvent(w, body)
+		return
+	default:
+		// Reconstruct body for card action handler.
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		s.adapter.HandleCardAction(w, r, func(ctx context.Context, cb *feishu.FeishuCardCallback) (*feishu.CardResponse, error) {
+			return s.dispatchCardAction(ctx, cb)
+		})
+	}
+}
+
+// handleFeishuMessageEvent processes im.message.receive_v1 events from Feishu.
+//
+// Flow:
+//  1. Parse the event → userID, content, chatID
+//  2. If content starts with "/" → route to handleCommand (session CRUD)
+//  3. Else → route to sendMessage pipeline (OpenClaw inference)
+//  4. Send reply back to Feishu chat
+func (s *server) handleFeishuMessageEvent(w http.ResponseWriter, body []byte) {
+	ev, err := feishu.ParseMessageEvent(body)
+	if err != nil {
+		log.Printf("[feishu-callback] parse message event: %v", err)
+		http.Error(w, `{"msg":"invalid event"}`, http.StatusBadRequest)
+		return
+	}
+
+	log.Printf("[feishu-callback] message: user=%s chat=%s msg=%s text=%s",
+		ev.UserID, ev.ChatID, ev.MessageID, ev.Content)
+
+	// Synchronous ACK (Feishu expects response within 3s).
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	json.NewEncoder(w).Encode(map[string]string{"msg": "ok"})
+
+	// Async processing: command routing or OpenClaw inference.
+	go func() {
+		ctx := context.Background()
+
+		// Check for command prefix (/new, /list, /help, etc.).
+		text := strings.TrimSpace(ev.Content)
+		if strings.HasPrefix(text, "/") {
+			parts := strings.SplitN(text, " ", 2)
+			cmd := parts[0]
+			args := ""
+			if len(parts) > 1 {
+				args = strings.TrimSpace(parts[1])
+			}
+			reply, cmdErr := s.handleCommand(ctx, ev.UserID, cmd, args)
+			if cmdErr != nil {
+				log.Printf("[feishu-callback] command error: %v", cmdErr)
+				reply = "命令执行失败: " + cmdErr.Error()
+			}
+			// Phase 2: send reply via Feishu SendMessage API.
+			if reply != "" {
+				log.Printf("[feishu-callback] command reply (len=%d)", len(reply))
+				_ = s.adapter.SendMessage(ctx, ev.UserID, reply)
+			}
+			return
+		}
+
+		// Regular text message: find active session and forward to OpenClaw.
+		// Phase 2: lookup user's active session; for now, reply with guidance.
+		log.Printf("[feishu-callback] text message (no active session routing yet)")
+		_ = s.adapter.SendMessage(ctx, ev.UserID,
+			"你好！请使用卡片界面管理会话，或输入 /help 查看可用命令。\n"+
+				"/new <名称> - 新建会话\n"+
+				"/list - 查看会话列表\n"+
+				"/switch <id> - 切换会话\n"+
+				"/status - 查看当前会话")
+	}()
 }
 
 // dispatchCardAction executes the business logic for a card action.

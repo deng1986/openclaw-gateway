@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -145,6 +146,56 @@ func main() {
 		}
 	}()
 
+	// --- Debug server (127.0.0.1 only) ---
+	// Simulates Feishu messages for automated E2E testing without
+	// requiring a second bot or real Feishu WS connection.
+	debugMux := http.NewServeMux()
+	debugMux.HandleFunc("/debug/simulate", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST only", http.StatusMethodNotAllowed)
+			return
+		}
+		var req struct {
+			User string `json:"user"`
+			Text string `json:"text"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if req.User == "" {
+			req.User = "test-user"
+		}
+
+		var reply string
+		var err error
+		parsed := feishu.ParseCommand(req.Text)
+		if parsed.Type == feishu.CmdGw {
+			reply, err = cmdRouter.Handle(r.Context(), parsed)
+		} else {
+			key := store.GetActiveKey()
+			reply, err = forwardClient.Forward(r.Context(), key, req.Text)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		resp := map[string]interface{}{"reply": reply}
+		if err != nil {
+			resp["error"] = err.Error()
+		}
+		json.NewEncoder(w).Encode(resp)
+	})
+
+	debugSrv := &http.Server{
+		Addr:    "127.0.0.1:18082",
+		Handler: debugMux,
+	}
+	go func() {
+		log.Printf("Debug endpoint on 127.0.0.1:18082")
+		if err := debugSrv.ListenAndServe(); err != http.ErrServerClosed {
+			log.Printf("[gateway] debug server: %v", err)
+		}
+	}()
+
 	log.Printf("Gateway started. OpenClaw instances: %s", cfg.OpenClawInstances)
 
 	// Graceful shutdown
@@ -153,5 +204,6 @@ func main() {
 	<-sigCh
 	log.Println("Shutting down...")
 	apiSrv.Shutdown(context.Background())
+	debugSrv.Shutdown(context.Background())
 	log.Println("Gateway stopped")
 }

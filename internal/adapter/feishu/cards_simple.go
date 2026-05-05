@@ -46,21 +46,16 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 
 	var elements []simpleElement
 
-	// Session rows.
+	// Session rows — show label, model, and last active time.
 	for _, sess := range displayed {
 		isActive := sess.Key == activeKey
 		prefix := ""
 		if isActive {
 			prefix = "● "
 		}
-		line := fmt.Sprintf("**%s%s**\n%s · %d 条消息",
-			prefix, sess.Name, sess.LastActive, sess.MessageCount)
-		if sess.LastPreview != "" {
-			line += fmt.Sprintf("\n最后：_%s_", truncateStr(sess.LastPreview, 60))
-		}
+
+		line := fmt.Sprintf("**%s%s**", prefix, sess.Name)
 		elements = append(elements, simpleElement{Tag: "div", Text: s(line)})
-		// Add divider between sessions (except last).
-		// Not adding HRs to keep card compact.
 	}
 
 	// Truncation note.
@@ -94,11 +89,11 @@ func BuildSwitchConfirmCard(sess SessionInfo) string {
 		Elements: []simpleElement{
 			{Tag: "div", Fields: []simpleField{
 				{IsShort: true, Text: value("**会话名称**", sess.Name)},
-				{IsShort: true, Text: value("**会话 ID**", truncateIDSimple(sess.Key))},
+				{IsShort: true, Text: value("**会话 Key**", truncateIDSimple(sess.Key))},
 			}},
 			{Tag: "div", Fields: []simpleField{
-				{IsShort: true, Text: value("**消息数**", fmt.Sprintf("%d 条", sess.MessageCount))},
 				{IsShort: true, Text: value("**最后活动**", sess.LastActive)},
+				{IsShort: true, Text: value("**模型**", sess.LastPreview)},
 			}},
 			{Tag: "hr"},
 			{Tag: "note", Text: s("接下来的对话将在此会话上下文中进行。用 /gw list 查看所有会话。")},
@@ -156,10 +151,7 @@ func BuildSearchResultCard(keyword string, matches []SessionInfo) string {
 
 	var elements []simpleElement
 	for _, m := range matches {
-		line := fmt.Sprintf("**%s**\n%s · %d 条消息", m.Name, m.LastActive, m.MessageCount)
-		if m.LastPreview != "" {
-			line += fmt.Sprintf("\n匹配：_%s_", truncateStr(m.LastPreview, 60))
-		}
+		line := fmt.Sprintf("**%s**", m.Name)
 		elements = append(elements, simpleElement{Tag: "div", Text: s(line)})
 	}
 

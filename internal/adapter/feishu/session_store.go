@@ -94,6 +94,19 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 	}
 	s.mu.Lock()
 	s.sessions = sessions
+	// Auto-set activeKey to first real session if current is stale
+	if len(sessions) > 0 {
+		found := false
+		for _, sess := range sessions {
+			if sess.Key == s.activeKey {
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.activeKey = sessions[0].Key
+		}
+	}
 	s.mu.Unlock()
 	return sessions, nil
 }

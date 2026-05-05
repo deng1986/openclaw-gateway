@@ -32,6 +32,9 @@ type Config struct {
 	// OpenClaw instances (comma-separated host:port pairs)
 	OpenClawInstances string
 
+	// OpenClawURL is the base URL for the OpenClaw HTTP API (e.g. http://openclaw:18789).
+	OpenClawURL string
+
 	// Feishu
 	FeishuAppID     string
 	FeishuAppSecret string
@@ -63,6 +66,7 @@ func Load() (*Config, error) {
 		RedisDB:               redisDB,
 		FeatureGatewayEnabled: getEnv("FEATURE_GATEWAY_ENABLED", "true") == "true",
 		OpenClawInstances:     getEnv("OPENCLAW_INSTANCES", "localhost:9000"),
+		OpenClawURL:           getEnv("OPENCLAW_URL", "http://localhost:18789"),
 		FeishuAppID:           getEnv("FEISHU_APP_ID", ""),
 		FeishuAppSecret:       getEnv("FEISHU_APP_SECRET", ""),
 		maxTokensPerSession:   4000, // ~1000 tokens for 4k context window safety margin
@@ -78,11 +82,11 @@ func Load() (*Config, error) {
 }
 
 func (c *Config) validate() error {
-	if c.PGPassword == "" {
-		return fmt.Errorf("PG_PASSWORD must be set")
+	if c.FeishuAppID == "" {
+		return fmt.Errorf("FEISHU_APP_ID must be set")
 	}
-	if c.OpenClawInstances == "" {
-		return fmt.Errorf("OPENCLAW_INSTANCES must be set")
+	if c.FeishuAppSecret == "" {
+		return fmt.Errorf("FEISHU_APP_SECRET must be set")
 	}
 	return nil
 }

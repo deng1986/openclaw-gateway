@@ -13,6 +13,7 @@ import (
 
 	"gateway/internal/config"
 	feishu "gateway/internal/adapter/feishu"
+	"gateway/internal/adapter/openclaw"
 	"gateway/internal/middleware"
 )
 
@@ -26,6 +27,9 @@ func main() {
 	store := feishu.NewMemSessionStore()
 	cmdRouter := feishu.NewCommandRouter(store)
 
+	// OpenClaw forward client — sends non-command messages to OpenClaw HTTP API.
+	forwardClient := openclaw.NewForwardClient(cfg.OpenClawURL)
+
 	// --- Feishu SDK WebSocket client ---
 	if cfg.FeishuAppID != "" {
 		wsClient := feishu.NewSDKWSClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
@@ -33,10 +37,14 @@ func main() {
 
 		dispatcher.OnTextMessage(func(ctx context.Context, userID, text, sessionID string) (string, error) {
 			log.Printf("[gateway] message: user=%s text=%s", userID, text)
-			// Forward to OpenClaw with session key
 			key := store.GetActiveKey()
-			log.Printf("[gateway] forward to OpenClaw: session=%s", key)
-			return "", nil // Phase 2: real HTTP forward
+			reply, err := forwardClient.Forward(ctx, key, text)
+			if err != nil {
+				log.Printf("[gateway] forward error: %v", err)
+				return "", err
+			}
+			log.Printf("[gateway] forward reply: session=%s len=%d", key, len(reply))
+			return reply, nil
 		})
 
 		dispatcher.OnCommand(func(ctx context.Context, userID, cmd, args string) (string, error) {

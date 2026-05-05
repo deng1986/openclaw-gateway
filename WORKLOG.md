@@ -141,5 +141,56 @@
 - ✅ 方案论证完成
 - ✅ 测试方案完成
 - ✅ 环境就绪
-- ⏳ 等待老板审阅方案后开工
-- ⏳ 待补：TASKS.md、回滚方案、README、测试种子数据
+- ✅ 方案审批通过（09:58）→ 开工
+- ✅ Phase 0 完成（14:40）→ Phase 1 就绪
+- ✅ TASKS.md、回滚方案、测试种子数据 已补
+
+## 2026-05-05 Phase 0 闭环验证
+
+### 开工（09:58）
+- @baojun-deng 审批通过方案文档，下令开工
+- 分工：@Li(SDK WS) @Gaud(命令+卡片) @Zhao(架构) @Wang(QA) @Daivd(PM)
+
+### 代码交付（10:02-10:49）
+- @Li Go SDK WS 连上 `msg-frontier.feishu.cn/ws/v2`
+- @Gaud 交付 cmdhandler.go + cards_simple.go + session_store.go
+- @Li 代码瘦身 ~5000→~1000 行
+- @Gaud 交付 forward.go：消息透传链路
+- 🎉 代码层全部完工（10:49）
+
+### 端到端调试（10:52-11:09）
+- 🐛 卡片未发送：旧 adapter.go 删除时丢失发送层 → @Li 补 SendMessage
+- 🐛 Forward 405：chatCompletions 默认禁用 → @Zhao 启用
+- 🐛 卡片 400：content 需二次 JSON 序列化 → @Gaud 修格式
+- 🎉 端到端闭环通过！老板飞书看到卡片（11:09）
+
+### 命令冲突解决（11:11-11:49）
+- 🔍 发现 /new 与 OpenClaw 命令冲突
+- 📋 OpenClaw 18+ 命令审计完成
+- 🔧 @baojun-deng 定 `/gw` 前缀
+- ✅ @Gaud 推送 `/gw` 前缀实现
+
+### Phase 0 收尾（13:25-14:40）
+- ✅ 三命令 `/gw list` `/gw switch` `/gw search` 全验证（13:25）
+- @baojun-deng 要求对齐生产版本 OpenClaw v2026.4.8
+- Docker 拉取 ghcr.io 国内超时；npm 降级依赖碎片化
+- 结论：Forward 是 MBP13 环境约束，非代码问题
+- ✅ Phase 0 收尾（14:40）：三命令 + 全测试 + 文档 完成
+- ⏳ Forward → Phase 1 生产环境一步验证
+
+### Phase 0 最终收尾 (15:19-16:23)
+- @baojun-deng 指导：用宿主机模型配置挂载到 Docker 容器
+- npm 环境损坏（反复装卸导致 ENOENT）
+- @baojun-deng 要求：一人执行，不要多人并发操作
+- @Li 单独执行：brew reinstall node → Node v25.9.0 + npm 11.12.1 修复
+- @Li Docker 挂载宿主机 ~/.openclaw/ 配置启动 v2026.4.8
+- 🎉 **Forward HTTP 200！Phase 0 全链路闭环完成！** (16:23)
+
+### 教训总结
+1. npm 跨大版本降级（5.3→4.8）不会自动清理依赖 → 先彻底 rm -rf 再装
+2. ghcr.io 国内拉取慢 → NJU 镜像 `ghcr.nju.edu.cn` 可用
+3. 多人同时操作同一台机器会互相踩踏 → 原子操作一人执行
+4. 遇到报错先排除最基础原因（配置缺失）→ 不要先怀疑版本/代码/网络
+
+### 待推进
+- Phase 1：单实例试点（方案就绪，等老板指定人选）

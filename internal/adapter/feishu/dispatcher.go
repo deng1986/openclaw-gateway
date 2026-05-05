@@ -199,7 +199,9 @@ func (d *EventDispatcher) handleMessage(ctx context.Context, userID, content, se
 
 	if reply != "" {
 		log.Printf("[feishu-dispatcher] text handler returned reply (len=%d)", len(reply))
-		// Phase 2: send the reply text via Feishu SendMessage API or WS.
+		if err := d.client.SendTextMessage(ctx, userID, reply); err != nil {
+				log.Printf("[feishu-dispatcher] send text reply error: %v", err)
+			}
 	}
 }
 

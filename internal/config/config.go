@@ -35,6 +35,9 @@ type Config struct {
 	// OpenClawURL is the base URL for the OpenClaw HTTP API (e.g. http://openclaw:18789).
 	OpenClawURL string
 
+	// OpenClawGatewayToken is the Bearer token for authenticating with OpenClaw's gateway API.
+	OpenClawGatewayToken string
+
 	// Feishu
 	FeishuAppID     string
 	FeishuAppSecret string
@@ -67,6 +70,7 @@ func Load() (*Config, error) {
 		FeatureGatewayEnabled: getEnv("FEATURE_GATEWAY_ENABLED", "true") == "true",
 		OpenClawInstances:     getEnv("OPENCLAW_INSTANCES", "localhost:9000"),
 		OpenClawURL:           getEnv("OPENCLAW_URL", "http://localhost:18789"),
+		OpenClawGatewayToken:  getEnv("OPENCLAW_GATEWAY_TOKEN", ""),
 		FeishuAppID:           getEnv("FEISHU_APP_ID", ""),
 		FeishuAppSecret:       getEnv("FEISHU_APP_SECRET", ""),
 		maxTokensPerSession:   4000, // ~1000 tokens for 4k context window safety margin

@@ -64,6 +64,8 @@ services:
       OPENCLAW_CONFIG_DIR: /home/node/.openclaw-test
       OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw-test/workspace
       OPENCLAW_GATEWAY_PORT: "18789"
+      OPENCLAW_GATEWAY_BIND: "lan"
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-openclaw-test-token}
       # Database
       DATABASE_URL: postgres://openclaw:openclaw_test@postgres:5432/openclaw
       REDIS_URL: redis://redis:6379
@@ -90,9 +92,10 @@ services:
     container_name: gateway-test-gw
     environment:
       # REQUIRED: set via .env or command line
-      APP_ID: ${APP_ID}
-      APP_SECRET: ${APP_SECRET}
+      FEISHU_APP_ID: ${FEISHU_APP_ID}
+      FEISHU_APP_SECRET: ${FEISHU_APP_SECRET}
       OPENCLAW_URL: ${OPENCLAW_URL:-http://openclaw:18789}
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:-openclaw-test-token}
       # Gateway config
       GATEWAY_PORT: "8080"
       LOG_LEVEL: ${LOG_LEVEL:-debug}

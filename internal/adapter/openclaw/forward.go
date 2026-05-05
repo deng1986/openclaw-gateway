@@ -27,13 +27,16 @@ import (
 // ForwardClient sends messages to an OpenClaw instance via HTTP API.
 type ForwardClient struct {
 	baseURL    string
+	authToken  string // Bearer token for OpenClaw gateway auth
 	httpClient *http.Client
 }
 
 // NewForwardClient creates a new forward client.
-func NewForwardClient(baseURL string) *ForwardClient {
+// authToken is the OpenClaw gateway token (OPENCLAW_GATEWAY_TOKEN).
+func NewForwardClient(baseURL, authToken string) *ForwardClient {
 	return &ForwardClient{
-		baseURL: baseURL,
+		baseURL:   baseURL,
+		authToken: authToken,
 		httpClient: &http.Client{
 			Timeout: 60 * time.Second, // AI inference can be slow
 		},
@@ -88,6 +91,9 @@ func (c *ForwardClient) Forward(ctx context.Context, sessionKey, message string)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-openclaw-session-key", sessionKey)
+	if c.authToken != "" {
+		req.Header.Set("Authorization", "Bearer "+c.authToken)
+	}
 
 	log.Printf("[openclaw-forward] POST %s session=%s len=%d", url, sessionKey, len(message))
 

@@ -28,7 +28,7 @@ func main() {
 	cmdRouter := feishu.NewCommandRouter(store)
 
 	// OpenClaw forward client — sends non-command messages to OpenClaw HTTP API.
-	forwardClient := openclaw.NewForwardClient(cfg.OpenClawURL)
+	forwardClient := openclaw.NewForwardClient(cfg.OpenClawURL, cfg.OpenClawGatewayToken)
 
 	// --- Feishu SDK WebSocket client ---
 	if cfg.FeishuAppID != "" {

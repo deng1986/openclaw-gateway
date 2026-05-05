@@ -94,9 +94,7 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 
 		// Preview: read first user message from JSONL transcript.
 		preview := ""
-		if sess.SessionId != "" && sessionsDir != "" {
-			preview = readSessionPreview(sessionsDir, sess.SessionId)
-		}
+		preview = readSessionPreview(filepath.Join(sessionsDir, sess.SessionId+".jsonl"))
 
 		sessions = append(sessions, SessionInfo{
 			Key:          sess.Key,
@@ -172,9 +170,13 @@ func resolveSessionsDir() string {
 }
 
 // readSessionPreview reads the first user message from a session JSONL transcript.
+// transcriptPath is the full path to the .jsonl file (from sessions.json sessionFile field).
 // Returns the first 60 chars of the message text, or "" if unavailable.
-func readSessionPreview(sessionsDir, sessionId string) string {
-	path := filepath.Join(sessionsDir, sessionId+".jsonl")
+func readSessionPreview(transcriptPath string) string {
+	path := transcriptPath
+	if path == "" {
+		return ""
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return ""

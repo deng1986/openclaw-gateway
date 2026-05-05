@@ -28,6 +28,20 @@ func main() {
 	store := feishu.NewMemSessionStore()
 	cmdRouter := feishu.NewCommandRouter(store)
 
+	// Warm up: load real sessions on startup so activeKey is set before first message.
+	go func() {
+		for i := 0; i < 5; i++ {
+			sessions, _ := store.List(context.Background())
+			if len(sessions) > 0 && store.GetActiveKey() != "" {
+				log.Printf("[gateway] startup warmup: %d sessions loaded, activeKey=%s", len(sessions), store.GetActiveKey())
+				return
+			}
+			log.Printf("[gateway] startup warmup retry %d/5: OpenClaw not ready", i+1)
+			time.Sleep(2 * time.Second)
+		}
+		log.Println("[gateway] startup warmup: OpenClaw unavailable after retries — will load on first /gw list")
+	}()
+
 	// OpenClaw forward client — sends non-command messages to OpenClaw HTTP API.
 	forwardClient := openclaw.NewForwardClient(cfg.OpenClawURL, cfg.OpenClawGatewayToken)
 

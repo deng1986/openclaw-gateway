@@ -6,6 +6,7 @@ require (
 	github.com/go-redis/redis/v8 v8.11.5
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/jackc/pgx/v4 v4.18.3
+	github.com/larksuite/oapi-sdk-go/v3 v3.6.1 // indirect
 )
 
 replace (

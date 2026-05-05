@@ -69,7 +69,7 @@ func main() {
 					fullText += " " + args
 				}
 				key := store.GetActiveKey()
-				_, fwdErr := forwardClient.Forward(ctx, key, fullText)
+				reply, fwdErr := forwardClient.Forward(ctx, key, fullText)
 				if fwdErr != nil {
 					log.Printf("[gateway] forward command error: %v", fwdErr)
 					// Send error card back so user sees something
@@ -78,8 +78,13 @@ func main() {
 					}
 					return "", fwdErr
 				}
-				// OpenClaw sends the reply directly via its Feishu plugin.
-				return "", nil
+				// Gateway sends the reply (OpenClaw Feishu plugin not configured for outbound).
+				if reply != "" {
+					if sendErr := wsClient.SendTextMessage(ctx, userID, reply); sendErr != nil {
+						log.Printf("[gateway] send command reply error: %v", sendErr)
+					}
+				}
+				return reply, nil
 			}
 
 			// Gateway commands: /gw list, /gw switch, /gw search.

@@ -23,6 +23,7 @@ type PollClient struct {
 	running bool
 	stopCh  chan struct{}
 
+	botOpenID string // cached bot open_id
 	lastMsgID string // pagination cursor
 
 	onMessage    func(ctx context.Context, userID, content, sessionID string)

@@ -54,7 +54,7 @@ services:
 
   # ---- OpenClaw (AI engine + session manager) ----
   openclaw:
-    image: ${OPENCLAW_IMAGE:-openclaw:latest}
+    image: ${OPENCLAW_IMAGE:-ghcr.io/openclaw/openclaw:2026.4.8}
     container_name: gateway-test-openclaw
     environment:
       HOME: /home/node

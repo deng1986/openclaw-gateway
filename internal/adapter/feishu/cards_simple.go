@@ -34,8 +34,8 @@ func BuildSessionListSimpleCard(sessions []SessionInfo, activeKey string) string
 		})
 	}
 
-	// Limit to 10 most recent sessions.
-	maxShow := 10
+	// Show all sessions (up to 100 for safety).
+	maxShow := 100
 	total := len(sessions)
 	displayed := sessions
 	truncated := false

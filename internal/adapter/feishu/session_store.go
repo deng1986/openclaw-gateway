@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -74,6 +75,11 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 
 	// Resolve sessions directory for transcript file access.
 	sessionsDir := resolveSessionsDir()
+
+	// Sort by updatedAt descending (newest first).
+	sort.Slice(result.Sessions, func(i, j int) bool {
+		return result.Sessions[i].UpdatedAt > result.Sessions[j].UpdatedAt
+	})
 
 	sessions := make([]SessionInfo, 0, len(result.Sessions))
 	now := time.Now()

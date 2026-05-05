@@ -189,6 +189,13 @@ func main() {
 		json.NewEncoder(w).Encode(resp)
 	})
 
+	// Dump all sessions as JSON for verification.
+	debugMux.HandleFunc("/debug/sessions", func(w http.ResponseWriter, r *http.Request) {
+		sessions, _ := store.List(r.Context())
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(sessions)
+	})
+
 	debugSrv := &http.Server{
 		Addr:    "127.0.0.1:18082",
 		Handler: debugMux,

@@ -193,6 +193,7 @@ func readSessionPreview(transcriptPath string) string {
 	// Increase buffer for potentially long lines.
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 
+	var best string
 	for scanner.Scan() {
 		line := scanner.Bytes()
 		if len(line) == 0 {
@@ -232,9 +233,15 @@ func readSessionPreview(transcriptPath string) string {
 			continue
 		}
 
-		return truncateText(text, 60)
+		// Track the longest qualifying message (most informative preview).
+		if len([]rune(text)) > len([]rune(best)) {
+			best = text
+		}
 	}
 
+	if best != "" {
+		return truncateText(best, 60)
+	}
 	return ""
 }
 

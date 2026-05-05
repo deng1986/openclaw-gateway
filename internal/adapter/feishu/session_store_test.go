@@ -187,13 +187,14 @@ func TestBuildSessionListSimpleCard_Empty(t *testing.T) {
 }
 
 func TestBuildSessionListSimpleCard_Truncation(t *testing.T) {
-	sessions := makeMockSessions(50) // more than maxShow=10
+	sessions := makeMockSessions(150) // more than maxShow=100
 	cardJSON := BuildSessionListSimpleCard(sessions, sessions[0].Key)
 
-	if !strings.Contains(cardJSON, "仅显示最近 10 条") {
-		t.Error("card missing truncation note for 50 sessions")
+	if !strings.Contains(cardJSON, "仅显示最近 100 条") {
+		t.Error("card missing truncation note for 150 sessions")
 	}
-	if strings.Count(cardJSON, "会话 #") > 12 { // 10 displayed + possibly in note
+	// ~100 displayed sessions + header note ≈ 102 occurrences
+	if strings.Count(cardJSON, "会话 #") > 105 {
 		t.Errorf("too many sessions displayed, got ~%d occurrences of '会话 #'",
 			strings.Count(cardJSON, "会话 #"))
 	}

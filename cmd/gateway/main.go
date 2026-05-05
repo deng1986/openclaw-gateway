@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"gateway/internal/config"
 	feishu "gateway/internal/adapter/feishu"
@@ -68,13 +69,11 @@ func main() {
 				reply, fwdErr := forwardClient.Forward(ctx, key, fullText)
 				if fwdErr != nil {
 					log.Printf("[gateway] forward command error: %v", fwdErr)
-					// Send error card back so user sees something
 					if sendErr := wsClient.SendMessage(ctx, userID, feishu.BuildErrorCard("命令执行失败: "+fwdErr.Error())); sendErr != nil {
 						log.Printf("[gateway] send error: %v", sendErr)
 					}
 					return "", fwdErr
 				}
-				// Gateway sends the reply (OpenClaw Feishu plugin not configured for outbound).
 				if reply != "" {
 					if sendErr := wsClient.SendTextMessage(ctx, userID, reply); sendErr != nil {
 						log.Printf("[gateway] send command reply error: %v", sendErr)
@@ -88,17 +87,27 @@ func main() {
 			if err != nil {
 				return reply, err
 			}
-			// Send reply to user via Feishu REST API
 			if sendErr := wsClient.SendMessage(ctx, userID, reply); sendErr != nil {
 				log.Printf("[gateway] send error: %v", sendErr)
 			}
 			return reply, nil
 		})
 
+		// WS reconnect loop: restarts on disconnect with exponential backoff.
 		go func() {
-			log.Println("[gateway] starting Feishu SDK WS client...")
-			if err := wsClient.Start(context.Background()); err != nil {
-				log.Printf("[gateway] WS client stopped: %v", err)
+			backoff := 2 * time.Second
+			const maxBackoff = 30 * time.Second
+			for {
+				log.Println("[gateway] starting Feishu SDK WS client...")
+				if err := wsClient.Start(context.Background()); err != nil {
+					log.Printf("[gateway] WS client stopped: %v", err)
+				}
+				log.Printf("[gateway] WS disconnected, reconnecting in %v...", backoff)
+				time.Sleep(backoff)
+				backoff *= 2
+				if backoff > maxBackoff {
+					backoff = maxBackoff
+				}
 			}
 		}()
 	}

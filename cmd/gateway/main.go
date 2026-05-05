@@ -91,22 +91,24 @@ func main() {
 
 	healthHandler := health.NewHandler(pgStore, redisStore, instancePool)
 
-	// --- Feishu polling client (Plan B: long polling, no public URL needed) ---
+	// --- Feishu SDK WebSocket client (primary: real-time, no public URL needed) ---
 	if cfg.FeishuAppID != "" {
-		pollClient := feishu.NewPollClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
-		pollClient.SetHandlers(
+		wsClient := feishu.NewSDKWSClient(cfg.FeishuAppID, cfg.FeishuAppSecret)
+		wsClient.SetHandlers(
 			func(ctx context.Context, userID, text, sessionID string) {
-				log.Printf("[feishu-poll] text: user=%s text=%s", userID, text)
+				// Non-command messages: forward to OpenClaw
+				log.Printf("[gateway] forwarding message: user=%s", userID)
+				srv.forwardToOpenClaw(ctx, userID, text, "")
 			},
-			nil, // card actions not available in poll mode
 			func(ctx context.Context, userID, cmd, args string) {
 				srv.handleCommand(ctx, userID, cmd, args)
 			},
+			nil, // card actions handled by OpenClaw plugin outbound
 		)
 		go func() {
-			log.Println("[feishu-poll] starting polling client...")
-			if err := pollClient.Start(); err != nil {
-				log.Printf("[feishu-poll] stopped: %v", err)
+			log.Println("[gateway] starting Feishu SDK WS client...")
+			if err := wsClient.Start(context.Background()); err != nil {
+				log.Printf("[gateway] WS client stopped: %v", err)
 			}
 		}()
 	}
@@ -702,8 +704,13 @@ func (s *server) dispatchCardAction(ctx context.Context, cb *feishu.FeishuCardCa
 	}
 }
 
+// forwardToOpenClaw forwards a non-command message to OpenClaw's HTTP API.
+func (s *server) forwardToOpenClaw(ctx context.Context, userID, text, sessionKey string) {
+	// TODO: call OpenClaw POST /v1/chat/completions with session key header
+	log.Printf("[gateway] forward: user=%s text=%s session=%s", userID, text, sessionKey)
+}
+
 // handleCommand processes text commands received via WebSocket.
-// Supported commands: /new <name>, /list, /switch <id>, /delete <id>, /history, /help
 func (s *server) handleCommand(ctx context.Context, userID, cmd, args string) (string, error) {
 	switch cmd {
 	case "/help":

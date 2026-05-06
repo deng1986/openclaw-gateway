@@ -162,6 +162,11 @@ func (r *CommandRouter) handleSwitch(ctx context.Context, keyword string) (strin
 		if strings.Contains(strings.ToLower(s.Name), keywordLower) ||
 			strings.Contains(strings.ToLower(s.LastPreview), keywordLower) ||
 			strings.Contains(strings.ToLower(s.Key), keywordLower) {
+			// Refresh preview with keyword-aware snippet so the switch-multiple
+			// card shows context the user actually searched for.
+			if s.TranscriptPath != "" && s.LastPreview != "" {
+				s.LastPreview = ReadSessionPreviewWithKeyword(s.TranscriptPath, keyword)
+			}
 			matches = append(matches, s)
 		}
 	}

@@ -33,6 +33,11 @@ type WSClient struct {
 	// Pending RPC calls: request ID → response channel
 	pending   map[string]chan json.RawMessage
 	pendingMu sync.Mutex
+
+	// Incoming events channel (for connect.challenge, etc.)
+	events   chan json.RawMessage
+	eventsMu sync.Mutex
+	eventsOk bool
 }
 
 // NewWSClient creates a new WS RPC client.
@@ -58,6 +63,12 @@ func (c *WSClient) Connect(ctx context.Context) error {
 		return fmt.Errorf("ws dial: %w", err)
 	}
 	c.conn = conn
+
+	// Start events channel.
+	c.eventsMu.Lock()
+	c.events = make(chan json.RawMessage, 64)
+	c.eventsOk = true
+	c.eventsMu.Unlock()
 
 	// Start reader goroutine for incoming messages.
 	go c.readLoop()
@@ -108,6 +119,13 @@ func (c *WSClient) Call(ctx context.Context, method string, params map[string]in
 
 // Close gracefully shuts down the WS connection.
 func (c *WSClient) Close() error {
+	c.eventsMu.Lock()
+	if c.eventsOk {
+		c.eventsOk = false
+		close(c.events)
+	}
+	c.eventsMu.Unlock()
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.conn != nil {
@@ -159,22 +177,15 @@ func (c *WSClient) callRaw(ctx context.Context, req map[string]interface{}, time
 
 // waitForEvent blocks until a specific event type is received.
 func (c *WSClient) waitForEvent(ctx context.Context, eventType string, timeout time.Duration) (map[string]interface{}, error) {
-	// Use a temporary pending entry for the event.
-	id := "evt_" + newRequestID()
-	respCh := make(chan json.RawMessage, 1)
-
-	c.pendingMu.Lock()
-	c.pending[id] = respCh
-	c.pendingMu.Unlock()
-
-	defer func() {
-		c.pendingMu.Lock()
-		delete(c.pending, id)
-		c.pendingMu.Unlock()
-	}()
+	c.eventsMu.Lock()
+	ch := c.events
+	c.eventsMu.Unlock()
+	if ch == nil {
+		return nil, fmt.Errorf("events channel not initialized")
+	}
 
 	select {
-	case raw := <-respCh:
+	case raw := <-ch:
 		var event map[string]interface{}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return nil, err
@@ -182,9 +193,8 @@ func (c *WSClient) waitForEvent(ctx context.Context, eventType string, timeout t
 		if evt, _ := event["event"].(string); evt == eventType {
 			return event, nil
 		}
-		// Wrong event — put it back by re-trying recursively
-		// (simplified: just return it as the expected event)
-		return event, nil
+		// Not our event — put it back and try again
+		return c.waitForEvent(ctx, eventType, timeout)
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-time.After(timeout):
@@ -194,6 +204,15 @@ func (c *WSClient) waitForEvent(ctx context.Context, eventType string, timeout t
 
 // readLoop continuously reads messages from WS and dispatches them.
 func (c *WSClient) readLoop() {
+	defer func() {
+		c.eventsMu.Lock()
+		if c.eventsOk {
+			c.eventsOk = false
+			close(c.events)
+		}
+		c.eventsMu.Unlock()
+	}()
+
 	for {
 		_, message, err := c.conn.ReadMessage()
 		if err != nil {
@@ -201,35 +220,41 @@ func (c *WSClient) readLoop() {
 			return
 		}
 
-		var msg struct {
-			Type string          `json:"type"`
-			ID   string          `json:"id"`
-			Raw  json.RawMessage `json:"-"`
+		// Parse basic fields.
+		var header struct {
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Event string `json:"event"`
 		}
-		msg.Raw = message
-		if err := json.Unmarshal(message, &msg); err != nil {
+		if err := json.Unmarshal(message, &header); err != nil {
 			log.Printf("[wsclient] bad message: %v", err)
 			continue
 		}
 
-		c.pendingMu.Lock()
-		// Dispatch by ID if it's a response.
-		if msg.ID != "" {
-			if ch, ok := c.pending[msg.ID]; ok {
-				ch <- msg.Raw
-				c.pendingMu.Unlock()
-				continue
+		switch header.Type {
+		case "event":
+			// Route to events channel.
+			c.eventsMu.Lock()
+			if c.eventsOk && c.events != nil {
+				select {
+				case c.events <- message:
+				default:
+					log.Printf("[wsclient] events channel full, dropping event: %s", header.Event)
+				}
 			}
-		}
-		// Dispatch events to any waiting listeners.
-		for _, ch := range c.pending {
-			select {
-			case ch <- msg.Raw:
-			default:
+			c.eventsMu.Unlock()
+
+		case "res":
+			// Route to pending RPC call by ID.
+			c.pendingMu.Lock()
+			if ch, ok := c.pending[header.ID]; ok {
+				ch <- message
 			}
-			break // Only dispatch to first listener
+			c.pendingMu.Unlock()
+
+		default:
+			log.Printf("[wsclient] unknown message type: %s", header.Type)
 		}
-		c.pendingMu.Unlock()
 	}
 }
 

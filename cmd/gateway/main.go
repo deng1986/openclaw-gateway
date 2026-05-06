@@ -25,22 +25,40 @@ func main() {
 		log.Fatalf("config: %v", err)
 	}
 
-	// Session store (Phase 1: memory, Phase 2: OpenClaw API)
-	store := feishu.NewMemSessionStore()
+	// Session store — Phase 2: WS RPC, with CLI fallback.
+	wsAddr := "ws://localhost:18789/v1/gateway"
+	rpcStore := openclaw.NewRPCSessionStore(wsAddr, cfg.OpenClawGatewayToken)
+	var store feishu.SessionStore
+
+	// Try RPC first.
+	if err := rpcStore.Connect(context.Background()); err != nil {
+		log.Printf("[gateway] RPC connect failed: %v — falling back to CLI", err)
+		store = feishu.NewMemSessionStore()
+	} else {
+		log.Println("[gateway] WS RPC connected — using sessions.list RPC")
+		store = rpcStore
+		defer rpcStore.Close()
+	}
+
 	cmdRouter := feishu.NewCommandRouter(store)
 
 	// Warm up: load real sessions on startup so activeKey is set before first message.
 	go func() {
 		for i := 0; i < 5; i++ {
-			sessions, _ := store.List(context.Background())
+			sessions, err := store.List(context.Background())
+			if err != nil {
+				log.Printf("[gateway] startup warmup error: %v", err)
+				time.Sleep(2 * time.Second)
+				continue
+			}
 			if len(sessions) > 0 && store.GetActiveKey() != "" {
 				log.Printf("[gateway] startup warmup: %d sessions loaded, activeKey=%s", len(sessions), store.GetActiveKey())
 				return
 			}
-			log.Printf("[gateway] startup warmup retry %d/5: OpenClaw not ready", i+1)
+			log.Printf("[gateway] startup warmup retry %d/5: no sessions yet", i+1)
 			time.Sleep(2 * time.Second)
 		}
-		log.Println("[gateway] startup warmup: OpenClaw unavailable after retries — will load on first /gw list")
+		log.Println("[gateway] startup warmup: unavailable after retries — will load on first /gw list")
 	}()
 
 	// OpenClaw forward client — sends non-command messages to OpenClaw HTTP API.

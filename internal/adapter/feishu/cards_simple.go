@@ -113,9 +113,13 @@ func BuildSwitchMultipleCard(keyword string, matches []SessionInfo) string {
 	})
 
 	for _, m := range matches {
+		line := fmt.Sprintf("• **%s** — %s", m.Name, m.LastActive)
+		if m.LastPreview != "" {
+			line += fmt.Sprintf("\n  _%s_", m.LastPreview)
+		}
 		elements = append(elements, simpleElement{
 			Tag: "div",
-			Text: s(fmt.Sprintf("• **%s** — %s", m.Name, m.LastActive)),
+			Text: s(line),
 		})
 	}
 
@@ -155,12 +159,15 @@ func BuildSearchResultCard(keyword string, matches []SessionInfo) string {
 	var elements []simpleElement
 	for _, m := range matches {
 		line := fmt.Sprintf("**%s**", m.Name)
+		if m.LastPreview != "" {
+			line += fmt.Sprintf("\n_%s_", m.LastPreview)
+		}
 		elements = append(elements, simpleElement{Tag: "div", Text: s(line)})
 	}
 
 	elements = append(elements,
 		simpleElement{Tag: "hr"},
-		simpleElement{Tag: "note", Text: s("用 /gw switch 名称 切换到目标会话")},
+		simpleElement{Tag: "note", Text: s("用 /gw switch 关键词 切换到目标会话")},
 	)
 
 	return marshalSimpleCard(simpleCard{

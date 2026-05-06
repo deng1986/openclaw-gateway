@@ -102,13 +102,15 @@ func (s *MemSessionStore) List(ctx context.Context) ([]SessionInfo, error) {
 		preview := ""
 		preview = readSessionPreview(filepath.Join(sessionsDir, sess.SessionId+".jsonl"))
 
+		transcriptPath := filepath.Join(sessionsDir, sess.SessionId+".jsonl")
 		sessions = append(sessions, SessionInfo{
-			Key:          sess.Key,
-			Name:         fmt.Sprintf("%s · %s", label, shortTime),
-			CreatedAt:    "",
-			LastActive:   lastActive,
-			MessageCount: 0,
-			LastPreview:  preview,
+			Key:            sess.Key,
+			Name:           fmt.Sprintf("%s · %s", label, shortTime),
+			CreatedAt:      "",
+			LastActive:     lastActive,
+			MessageCount:   0,
+			LastPreview:    preview,
+			TranscriptPath: transcriptPath,
 		})
 	}
 
@@ -271,7 +273,72 @@ func extractMessageText(raw json.RawMessage) string {
 	return ""
 }
 
-// truncateText truncates text to maxLen runes, appending "..." if truncated.
+// ReadSessionPreviewWithKeyword reads the session transcript and returns a preview
+// that prioritizes messages containing the keyword. Falls back to the longest message
+// if no keyword match is found. Returns truncated text (max 60 chars) or "".
+func ReadSessionPreviewWithKeyword(transcriptPath, keyword string) string {
+	if transcriptPath == "" {
+		return ""
+	}
+	f, err := os.Open(transcriptPath)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+
+	var bestMatch string    // longest message containing keyword
+	var bestOverall string  // longest message overall
+	keywordLower := strings.ToLower(keyword)
+
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+
+		var entry struct {
+			Type    string `json:"type"`
+			Message struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(line, &entry); err != nil {
+			continue
+		}
+		if entry.Type == "session" || entry.Message.Role != "user" {
+			continue
+		}
+
+		text := extractMessageText(entry.Message.Content)
+		if text == "" {
+			continue
+		}
+
+		// Track longest overall for fallback.
+		if len([]rune(text)) > len([]rune(bestOverall)) {
+			bestOverall = text
+		}
+
+		// Track longest keyword-containing message.
+		if strings.Contains(strings.ToLower(text), keywordLower) {
+			if len([]rune(text)) > len([]rune(bestMatch)) {
+				bestMatch = text
+			}
+		}
+	}
+
+	if bestMatch != "" {
+		return truncateText(bestMatch, 60)
+	}
+	if bestOverall != "" {
+		return truncateText(bestOverall, 60)
+	}
+	return ""
+}
 func truncateText(s string, maxLen int) string {
 	s = strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
 	runes := []rune(s)

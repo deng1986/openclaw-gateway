@@ -29,12 +29,13 @@ import (
 
 // SessionInfo is a minimal session record returned by OpenClaw.
 type SessionInfo struct {
-	Key         string `json:"key"`          // session key (e.g. "main", "dm:peer:abc")
-	Name        string `json:"name"`         // display name
-	CreatedAt   string `json:"created_at"`   // ISO timestamp
-	LastActive  string `json:"last_active"`  // ISO timestamp
-	MessageCount int   `json:"message_count"` // number of messages
-	LastPreview string `json:"last_preview"` // last message preview
+	Key            string `json:"key"`             // session key (e.g. "main", "dm:peer:abc")
+	Name           string `json:"name"`            // display name
+	CreatedAt      string `json:"created_at"`      // ISO timestamp
+	LastActive     string `json:"last_active"`     // ISO timestamp
+	MessageCount   int    `json:"message_count"`   // number of messages
+	LastPreview    string `json:"last_preview"`    // last message preview
+	TranscriptPath string `json:"-"`               // JSONL transcript file path (internal)
 }
 
 // ============================================================================
@@ -192,12 +193,17 @@ func (r *CommandRouter) handleSearch(ctx context.Context, keyword string) (strin
 	}
 
 	// Match: keyword in session name OR preview text (case-insensitive).
+	// Key is excluded from search — it's a machine identifier, not a human search target.
 	var matches []SessionInfo
 	keywordLower := strings.ToLower(keyword)
 	for _, s := range sessions {
 		if strings.Contains(strings.ToLower(s.Name), keywordLower) ||
-			strings.Contains(strings.ToLower(s.LastPreview), keywordLower) ||
-			strings.Contains(strings.ToLower(s.Key), keywordLower) {
+			strings.Contains(strings.ToLower(s.LastPreview), keywordLower) {
+			// Refresh preview with keyword-aware snippet — shows the message
+			// that actually contains the search term, not just the longest one.
+			if s.TranscriptPath != "" {
+				s.LastPreview = ReadSessionPreviewWithKeyword(s.TranscriptPath, keyword)
+			}
 			matches = append(matches, s)
 		}
 	}

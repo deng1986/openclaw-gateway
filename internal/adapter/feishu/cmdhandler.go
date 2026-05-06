@@ -154,11 +154,13 @@ func (r *CommandRouter) handleSwitch(ctx context.Context, keyword string) (strin
 		return BuildErrorCard("暂时无法获取会话列表，请稍后重试"), nil
 	}
 
-	// Fuzzy match: case-insensitive substring match on session name.
+	// Fuzzy match: case-insensitive substring match on session name, preview text, or key.
 	var matches []SessionInfo
 	keywordLower := strings.ToLower(keyword)
 	for _, s := range sessions {
-		if strings.Contains(strings.ToLower(s.Name), keywordLower) {
+		if strings.Contains(strings.ToLower(s.Name), keywordLower) ||
+			strings.Contains(strings.ToLower(s.LastPreview), keywordLower) ||
+			strings.Contains(strings.ToLower(s.Key), keywordLower) {
 			matches = append(matches, s)
 		}
 	}
@@ -189,11 +191,13 @@ func (r *CommandRouter) handleSearch(ctx context.Context, keyword string) (strin
 		return BuildErrorCard("暂时无法搜索会话，请稍后重试"), nil
 	}
 
-	// Match: keyword in session name (case-insensitive).
+	// Match: keyword in session name OR preview text (case-insensitive).
 	var matches []SessionInfo
 	keywordLower := strings.ToLower(keyword)
 	for _, s := range sessions {
-		if strings.Contains(strings.ToLower(s.Name), keywordLower) {
+		if strings.Contains(strings.ToLower(s.Name), keywordLower) ||
+			strings.Contains(strings.ToLower(s.LastPreview), keywordLower) ||
+			strings.Contains(strings.ToLower(s.Key), keywordLower) {
 			matches = append(matches, s)
 		}
 	}
